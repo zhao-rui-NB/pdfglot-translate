@@ -31,7 +31,8 @@ def make_report(
         out += ["", "## 需要人工查看", "", "| 頁 | 原因 | 原文 |", "| --- | --- | --- |"]
         for result, block in failed:
             text = block.source.replace("|", "\\|")
-            out.append(f"| {result.number} | {block.problem} | {text} |")
+            reason = block.problem.replace("|", "\\|")
+            out.append(f"| {result.number} | {reason} | {text} |")
     lost = sum(r.lost_links for r in results)
     if lost:
         out += ["", f"有 {lost} 個連結指向沒有輸出的頁面，已移除。"]

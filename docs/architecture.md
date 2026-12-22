@@ -8,7 +8,9 @@ and draws new text on top. Everything else keeps its original instructions.
 | `model.py` | Data shared by the steps |
 | `reader.py` | Text, position, font and colour of every glyph, and the instruction that draws it |
 | `analyze.py` | Paragraphs, headings and lists; finds sentences in table cells; marks code and figure text |
-| `translate.py` | Requests to the model, glossary, checks of tags, names and values |
+| `client.py` | Requests to the model server: key, retries, options a model does not accept |
+| `progress.py` | File with finished translations, to continue after a stop |
+| `translate.py` | Prompts, glossary, checks of tags, names and values |
 | `languages.py` | Languages with their fonts and wording, and which pairs were tested |
 | `layout.py` | Line breaking and font size for Chinese text |
 | `font.py` | Embeds the used part of Noto Sans TC or SC with fontTools |
@@ -41,6 +43,18 @@ visible at both, because rounding can move a letter by one pixel at a certain zo
 **Tags for styles.** Bold and coloured text is sent as `<b1>…</b1>`, code words and
 addresses as `<x1/>`, which the model cannot change. An answer with missing tags, names or
 values is requested again; if it still fails, the English stays and the report lists it.
+
+**Failures.** Busy servers and lost connections are tried again with growing waits. A wrong key
+stops the run at once, and so do five failed requests in a row. A single failed request keeps the
+original text and appears in the report.
+
+**The key** comes from an environment variable or a hidden prompt, never from an option, because
+commands are kept in the shell history. It is masked in errors, and redirects are refused because
+they could pass it to another server.
+
+**Continuing.** Every accepted translation is written to the progress file at once. Its name in the
+file is a hash of the text, model, languages, glossary and prompts, so a change of any of them
+leads to a new translation. Stored texts pass the same checks again. Failures are not stored.
 
 **Space.** Chinese text must fit the space of the original paragraph. It may shrink to 85 %;
 nothing else on the page moves.

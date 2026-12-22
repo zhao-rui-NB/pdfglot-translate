@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import re
-import urllib.error
-import urllib.request
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from contextlib import closing
+from dataclasses import astuple, dataclass, field
 from pathlib import Path
+from queue import Empty, SimpleQueue
 
+from . import __version__
+from .client import Client, RequestFailed
 from .languages import HAN, LANGUAGES, Language
 from .model import STRESSED, Block, PdfglotError, Span
+from .progress import ProgressFile
 
 TAG = re.compile(r"</?b\d+>|<x\d+/>")
 # Parts that must be the same in the translation: numbers, names with digits, capitals
@@ -62,6 +66,7 @@ SIMPLIFIED = _ChinesePrompts(
     "注意不需要翻译上文，也不要额外解释：\n{text}",
     "{} 翻译成 {}",
 )
+MOST_FAILURES = 5  # in a row; after that the server is taken to be down
 TAG_HINT = " Keep tags such as <b1></b1> and <x1/> unchanged."
 
 
@@ -70,6 +75,8 @@ class Settings:
     # Not "localhost": Windows then tries IPv6 first, which costs two seconds per request
     url: str = "http://127.0.0.1:1234/v1"
     model: str | None = None  # None: use the only suitable model that is loaded
+    key: str | None = field(default=None, repr=False)
+    ask_key: Callable[[], str] | None = None  # called once if the server wants a key
     workers: int = 4
     timeout: float = 180
     glossary: dict[str, str] = field(default_factory=dict)
@@ -90,53 +97,20 @@ def load_glossary(path: Path) -> dict[str, str]:
 
 
 class Translator:
-    def __init__(self, settings: Settings, can_draw: Callable[[str], bool] = lambda text: True):
+    def __init__(
+        self,
+        settings: Settings,
+        can_draw: Callable[[str], bool] = lambda text: True,
+        progress_file: ProgressFile | None = None,
+    ):
         self.settings = settings
         self.can_draw = can_draw
-        self.model = settings.model or self._find_model()
-
-    def _request(self, path: str, body: dict | None = None) -> dict:
-        if not re.match(r"https?://[^/]", self.settings.url):
-            raise PdfglotError(f"--url must start with http:// or https://: {self.settings.url}")
-        request = urllib.request.Request(
-            self.settings.url.rstrip("/") + path,
-            data=json.dumps(body).encode() if body else None,
-            headers={"Content-Type": "application/json"},
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=self.settings.timeout) as response:
-                return json.load(response)
-        except urllib.error.HTTPError as error:
-            detail = error.read().decode("utf-8", "replace")[:300]
-            raise PdfglotError(f"the model server refused the request: {detail}") from error
-        except (OSError, ValueError) as error:
-            raise PdfglotError(
-                f"no answer from {self.settings.url} ({error}). "
-                "Start the server in LM Studio and load a model, or pass --url."
-            ) from error
-
-    def _find_model(self) -> str:
-        names = [m["id"] for m in self._request("/models").get("data", [])]
-        names = [n for n in names if "embed" not in n.lower()]
-        if len(names) != 1:
-            found = ", ".join(names) or "none"
-            raise PdfglotError(f"choose a model with --model (available: {found})")
-        return names[0]
+        self.progress_file = progress_file
+        self.client = Client(settings.url, settings.timeout, settings.key, settings.ask_key)
+        self.model = self.client.find_model(settings.model)
 
     def ask(self, prompt: str) -> str:
-        answer = self._request(
-            "/chat/completions",
-            {
-                "model": self.model,
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0,
-                "max_tokens": 2048,
-            },
-        )
-        try:
-            return answer["choices"][0]["message"]["content"] or ""
-        except (KeyError, IndexError, TypeError) as error:
-            raise PdfglotError("the model server sent an answer that is not understood") from error
+        return self.client.ask(self.model, prompt)
 
     def translate(self, source: str, context: str = "") -> tuple[str | None, str | None]:
         """Return the translation, or None and the reason why there is none."""
@@ -184,20 +158,94 @@ class Translator:
 
     def translate_blocks(
         self, blocks: list[Block], progress: Callable[[int, int], None] = lambda done, total: None
-    ) -> None:
-        """Fill in ``translation`` or ``problem`` of each block. Equal texts are sent once."""
+    ) -> bool:
+        """Fill in ``translation`` or ``problem`` of each block. Equal texts are sent once.
+
+        Return whether the server answered every request."""
         sources = list(dict.fromkeys((b.source, b.context) for b in blocks))
-        results = {}
-        with ThreadPoolExecutor(max(1, self.settings.workers)) as pool:
-            for done, (source, result) in enumerate(
-                zip(sources, pool.map(lambda pair: self.translate(*pair), sources), strict=True), 1
-            ):
+        results: dict[tuple[str, str], tuple[str | None, str | None]] = {}
+        for source in sources:
+            text = self._known(source)
+            if text is not None:
+                results[source] = text, None
+        waiting = [source for source in sources if source not in results]
+        unanswered = in_a_row = 0
+        with closing(self._run(waiting)) as answers:
+            for source, result, error in answers:
+                if error:
+                    unanswered += 1
+                    in_a_row += 1
+                    if in_a_row >= MOST_FAILURES:
+                        raise PdfglotError(f"stopped after {in_a_row} failed requests: {error}")
+                    result = None, f"模型伺服器沒有成功回答：{error}"
+                else:
+                    in_a_row = 0
+                    if self.progress_file and result[0] is not None:
+                        self.progress_file.add(self._key(source), result[0])
                 results[source] = result
-                progress(done, len(sources))
+                progress(len(results), len(sources))
         for block in blocks:
             text, block.problem = results[block.source, block.context]
             if text is not None:
                 block.translation = split_spans(text, block)
+        return not unanswered
+
+    def _run(self, sources: list[tuple[str, str]]) -> Iterator[tuple]:
+        """Yield each source with its result or the failure, in the order they finish."""
+
+        def attempt(source: tuple[str, str]) -> tuple:
+            try:
+                return source, self.translate(*source), None
+            except RequestFailed as error:
+                return source, None, error
+
+        left = iter(sources)
+        for source in left:  # one at a time until the key is known to be right
+            yield attempt(source)
+            if self.client.answered:
+                break
+        finished: SimpleQueue = SimpleQueue()
+        pool = ThreadPoolExecutor(max(1, self.settings.workers))
+        try:
+            futures = [pool.submit(attempt, source) for source in left]
+            for future in futures:
+                future.add_done_callback(finished.put)
+            for _ in futures:
+                while True:
+                    try:  # without a time limit, Windows does not notice Ctrl+C
+                        future = finished.get(timeout=0.5)
+                        break
+                    except Empty:
+                        continue
+                yield future.result()
+        except BaseException:  # Ctrl+C or too many failures: end the waiting requests too
+            self.client.stopped.set()
+            raise
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    def _key(self, source: tuple[str, str]) -> str:
+        """Changes with everything that has an influence on the translation."""
+        settings = self.settings
+        parts = [
+            __version__,
+            PROMPT,
+            astuple(TRADITIONAL),
+            astuple(SIMPLIFIED),
+            self.model,
+            settings.source.code,
+            settings.target.code,
+            sorted(settings.glossary.items()),
+            source,
+        ]
+        return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+    def _known(self, source: tuple[str, str]) -> str | None:
+        """The translation from an earlier run, if it still passes the checks."""
+        text = self.progress_file.texts.get(self._key(source)) if self.progress_file else None
+        if text is None or not self.can_draw(TAG.sub("", text)):
+            return None
+        return None if find_problem(source[0], text, self.settings.target) else text
 
 
 def term_pattern(term: str) -> str:

@@ -31,6 +31,7 @@ from .model import (
     PdfglotError,
     UnsupportedPage,
 )
+from .progress import ProgressFile, progress_path
 from .reader import read_page
 from .translate import Settings, Translator
 from .writer import Canvas, draw_placed, make_bilingual, move_links, remove
@@ -272,12 +273,16 @@ def translate(
     fonts = Fonts(settings.target.fonts)
     with open_pdf(source, target) as (plumber, pdf), pikepdf.open(source) as original:
         numbers = parse_pages(pages, len(pdf.pages))
-        translator = Translator(settings, fonts.has)
+        progress_file = ProgressFile(progress_path(target))
+        translator = Translator(settings, fonts.has, progress_file)
         found = _recognise(plumber, pdf, numbers, progress, settings.source)
         blocks = [b for result, _ in found for b in result.blocks if not b.keep]
-        translator.translate_blocks(
-            blocks, lambda done, total: progress(f"translating {done}/{total}")
-        )
+        try:
+            complete = translator.translate_blocks(
+                blocks, lambda done, total: progress(f"translating {done}/{total}")
+            )
+        finally:
+            progress_file.close()
 
         links = {}
         for result, content in found:
@@ -311,6 +316,8 @@ def translate(
                 before = links.get(number, list(page.obj.get("/Annots", [])))
                 make_bilingual(page, original.pages[number - 1], before, pdf)
         _save(pdf, target, numbers)
+        if complete:
+            progress_file.delete()
     return [result for result, _ in found]
 
 

@@ -10,3 +10,4 @@ dist/
 *.pdf
 output/
 !examples/demo.pdf
+*.pdfglot-progress.jsonl

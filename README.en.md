@@ -19,8 +19,15 @@ pip install .
 pdfglot translate examples/demo.pdf
 ```
 
+For another server, use `--url` and `--model`. If it wants an API key, the tool asks for it, or reads
+it from the environment variable `PDFGLOT_API_KEY`. A cloud service receives the text of the document
+and may charge for it. Keys and retries were tested only with a simulated server.
+
+If a translation is stopped, run the same command again to continue. Until it is finished, the
+translated text is kept in a `.pdfglot-progress.jsonl` file next to the output.
+
 `pdfglot translate --help` lists all options. Only translation into Traditional Chinese has been
-tested. There is no OCR, and a stopped translation cannot be resumed. Reports are in Chinese.
+tested. There is no OCR. Reports are in Chinese.
 
 The [Chinese README](README.md) has the full instructions, and
 [docs/architecture.md](docs/architecture.md) explains how the program works.

@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import getpass
+import os
 import sys
 from pathlib import Path
 
 from . import __version__
+from .client import KEY_VARIABLE, check_key, is_exposed
 from .languages import LANGUAGES, TESTED
 from .model import PdfglotError
 from .pipeline import PageResult, inspect, roundtrip, translate
+from .progress import progress_path
 from .report import make_report
 from .translate import Settings, load_glossary
 
@@ -46,7 +50,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="language to translate into (default: %(default)s)",
     )
     command.add_argument("--model", help="default: the only text model the server offers")
-    command.add_argument("--url", default=Settings.url, help="default: %(default)s")
+    command.add_argument(
+        "--url",
+        default=Settings.url,
+        help=f"default: %(default)s; a key is read from the environment variable {KEY_VARIABLE}",
+    )
     command.add_argument(
         "--mode",
         choices=["bilingual", "translated"],
@@ -83,6 +91,18 @@ def warn_about_text(results: list[PageResult], source: str) -> None:
         print(f"most of the text is not in the language {source!r}, see --source", file=sys.stderr)
 
 
+def ask_key() -> str:
+    show("")
+    return getpass.getpass("\nThe server needs an API key (not shown, not saved): ")
+
+
+def show_progress_file(output: Path) -> None:
+    path = progress_path(output)
+    if path.exists() and not output.exists():
+        print(f"Finished translations are kept in {path}", file=sys.stderr)
+        print("Run the same command again to continue.", file=sys.stderr)
+
+
 def run_translate(args: argparse.Namespace, output: Path) -> int:
     if args.source == args.target:
         raise PdfglotError("--source and --target are the same language")
@@ -93,11 +113,15 @@ def run_translate(args: argparse.Namespace, output: Path) -> int:
     settings = Settings(
         url=args.url,
         model=args.model,
+        key=check_key(os.environ.get(KEY_VARIABLE)),
+        ask_key=ask_key if sys.stdin and sys.stdin.isatty() else None,
         workers=args.workers,
         glossary=load_glossary(args.glossary) if args.glossary else {},
         source=LANGUAGES[args.source],
         target=LANGUAGES[args.target],
     )
+    if settings.key and is_exposed(args.url):
+        print("warning: the key and the text are sent without encryption (http)", file=sys.stderr)
     report = output.with_suffix(".report.md")
     if report.exists():
         raise PdfglotError(f"the report already exists, choose another name: {report}")
@@ -113,6 +137,12 @@ def run_translate(args: argparse.Namespace, output: Path) -> int:
     warn_about_text(results, args.source)
     print(output)
     print(report)
+    if progress_path(output).exists():
+        print(
+            "The server did not answer some requests. To try only these again, "
+            "delete or move the two files and run the same command.",
+            file=sys.stderr,
+        )
     return 1 if failed or any(r.skipped or r.damaged for r in results) else 0
 
 
@@ -153,18 +183,20 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(stream, "reconfigure"):  # a console may lack letters of a file name
             stream.reconfigure(errors="replace")
     args = build_parser().parse_args(argv)
+    suffix = args.suffix.replace("<target>", getattr(args, "target", ""))
+    output = args.output or args.input.with_suffix(suffix)
     try:
-        suffix = args.suffix.replace("<target>", getattr(args, "target", ""))
-        return args.run(args, args.output or args.input.with_suffix(suffix))
-    except PdfglotError as error:
-        print(f"pdfglot: {error}", file=sys.stderr)
-        return 2
-    except OSError as error:  # for example no permission to write the output
-        print(f"pdfglot: {error}", file=sys.stderr)
-        return 2
+        return args.run(args, output)
+    except (PdfglotError, OSError) as error:  # OSError: for example no permission to write
+        print(
+            f"\npdfglot: {error}" if sys.stderr.isatty() else f"pdfglot: {error}", file=sys.stderr
+        )
+        code = 2
     except KeyboardInterrupt:
-        print("\npdfglot: stopped, nothing was saved", file=sys.stderr)
-        return 130
+        print("\npdfglot: stopped", file=sys.stderr)
+        code = 130
+    show_progress_file(output)
+    return code
 
 
 if __name__ == "__main__":
