@@ -48,9 +48,9 @@ def _recognise(
     document: Document, numbers: list[int], progress: Progress, language: Language
 ) -> list[PageResult]:
     results = []
-    for number in numbers:
-        progress(f"reading page {number}")
-        results.append(document.recognise(number, language))
+    for result in document.recognise_all(numbers, language):
+        progress(f"reading page {result.number}")
+        results.append(result)
     return results
 
 

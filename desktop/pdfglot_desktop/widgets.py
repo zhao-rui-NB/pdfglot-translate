@@ -1,4 +1,4 @@
-"""Flat controls drawn in the colours of a Look."""
+"""Flat controls with round corners, drawn in the colours of a Look."""
 
 from __future__ import annotations
 
@@ -6,11 +6,42 @@ import tkinter as tk
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from .look import Look
+from . import screen
+from .look import FOCUS, Look, mix
 
 
-class Button(tk.Label):
-    """``primary`` is filled, all others have an outline. Works with Tab and the space key."""
+class Rounded(tk.Canvas):
+    """A shape with round corners. It can hold other widgets, or draw by itself."""
+
+    def __init__(self, parent: tk.Misc, look: Look, fill: str, edge: str = "", **options):
+        self.look, self.fill, self.edge = look, fill, edge
+        self.behind = str(parent["background"])
+        super().__init__(
+            parent, background=self.behind, highlightthickness=0, borderwidth=0, **options
+        )
+        self.bind("<Configure>", lambda event: self.draw())
+
+    def draw(self) -> None:
+        self.delete("all")
+        width, height = self.winfo_width(), self.winfo_height()
+        if width > 1:
+            self.shape = self.look.rounded(width, height, self.fill, self.behind, self.edge)
+            self.create_image(0, 0, image=self.shape, anchor="nw")
+
+    def paint(self, fill: str, edge: str) -> None:
+        if (fill, edge) != (self.fill, self.edge):
+            self.fill, self.edge = fill, edge
+            self.draw()
+
+
+def follow_keyboard(widget: tk.Widget, change: Callable[[bool], object]) -> None:
+    """Tell when to show a focus ring: only if the Tab key led here, not after a click."""
+    widget.bind("<<TraverseIn>>", lambda event: change(True), add=True)
+    widget.bind("<FocusOut>", lambda event: change(False), add=True)
+
+
+class Button(Rounded):
+    """``primary`` is filled, ``quiet`` has no outline. Works with Tab and the space key."""
 
     def __init__(
         self,
@@ -19,53 +50,83 @@ class Button(tk.Label):
         text: str,
         command: Callable[[], object],
         primary: bool = False,
+        quiet: bool = False,
         colour: str | None = None,
-        height: int = 38,
+        height: int = 36,
+        padding: int = 14,
     ):
         c = look.colours
-        self.look, self.command, self.primary = look, command, primary
-        self.enabled = True
-        self.base = c.accent if primary else str(parent["background"])
-        self.ink = c.on_accent if primary else colour or c.text
-        blank = tk.PhotoImage(master=parent)  # makes the height count in pixels
+        self.text, self.command, self.primary, self.quiet = text, command, primary, quiet
+        self.ink, self.font = colour or c.text, look.bold if primary else look.text
+        self.enabled, self.over, self.down, self.ring = True, False, False, False
+        self.padding = look.px(padding)
+        width = self.font_width(look, text)
         super().__init__(
-            parent, text=text, font=look.bold if primary else look.text, image=blank,
-            compound="center", height=look.px(height), padx=look.px(12), background=self.base,
-            foreground=self.ink, borderwidth=0, highlightthickness=1, takefocus=True,
-            highlightbackground=c.accent if primary else c.edge, highlightcolor="#e08a1e",
+            parent, look, c.accent, width=width, height=look.px(height), takefocus=True,
+            cursor="hand2",
         )  # fmt: skip
-        self.blank = blank
+        self.bind("<Button-1>", lambda event: self._change(down=True))
         self.bind("<ButtonRelease-1>", self._release)
-        self.bind("<Button-1>", lambda event: self.focus_set())
+        self.bind("<Enter>", lambda event: self._change(over=True))
+        self.bind("<Leave>", lambda event: self._change(over=False))
         for key in ("<space>", "<Return>"):
             self.bind(key, lambda event: self.press())
-        self.bind("<Enter>", lambda event: self._colour(over=True))
-        self.bind("<Leave>", lambda event: self._colour(over=False))
+        follow_keyboard(self, lambda ring: self._change(ring=ring))
+
+    def font_width(self, look: Look, text: str) -> int:
+        return self.font.measure(text) + 2 * self.padding
+
+    def _change(self, **states: bool) -> None:
+        for name, value in states.items():
+            setattr(self, name, value)
+        self.draw()
 
     def _release(self, event: tk.Event) -> None:
-        if 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height():
+        inside = 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height()
+        self._change(down=False)
+        if inside:
             self.press()
 
     def press(self) -> None:
         if self.enabled:
             self.command()
 
-    def _colour(self, over: bool) -> None:
-        over = over and self.enabled and not self.primary
-        self["background"] = self.look.colours.hover if over else self.base
-
     def enable(self, enabled: bool) -> None:
-        self.enabled = enabled
+        if enabled != self.enabled:
+            self["cursor"] = "hand2" if enabled else ""
+            self._change(enabled=enabled)
+
+    def say(self, text: str) -> None:
+        if text != self.text:
+            self.text = text
+            self["width"] = self.font_width(self.look, text)
+            self.draw()
+
+    def colours(self) -> tuple[str, str, str]:
+        """Fill, edge and letters in the present state."""
         c = self.look.colours
-        quiet = str(self.master["background"])
-        self.configure(
-            background=self.base if enabled else quiet,
-            foreground=self.ink if enabled else c.quiet,
-            highlightbackground=c.accent if self.primary and enabled else c.edge,
-        )
+        if not self.enabled:
+            return c.hover, "", c.quiet
+        if self.primary:
+            strength = 0.18 if self.down else 0.1 if self.over else 0
+            return mix(c.accent, "#000000" if self.down else "#ffffff", strength), "", c.on_accent
+        plain = self.behind if self.quiet else mix(self.behind, c.field, 0.7)
+        fill = mix(c.hover, c.edge, 0.3) if self.down else c.hover if self.over else plain
+        return fill, "" if self.quiet else c.edge, self.ink
+
+    def draw(self) -> None:
+        self.fill, self.edge, ink = self.colours()
+        if self.ring:
+            self.edge = FOCUS
+        super().draw()
+        self.draw_text(ink)
+
+    def draw_text(self, ink: str) -> None:
+        middle = self.winfo_width() // 2, self.winfo_height() // 2
+        self.create_text(*middle, text=self.text, font=self.font, fill=ink)
 
 
-class Segments(tk.Frame):
+class Segments(Rounded):
     """A few choices side by side, of which one is on."""
 
     def __init__(
@@ -75,58 +136,107 @@ class Segments(tk.Frame):
         choices: Sequence[tuple[str, str]],
         current: str,
         command: Callable[[str], object],
-        height: int = 34,
+        height: int = 36,
     ):
-        super().__init__(parent, background=look.colours.edge)
-        self.look, self.command = look, command
-        self.labels: dict[str, Button] = {}
-        base = str(parent["background"])
-        for column, (value, text) in enumerate(choices):
-            holder = tk.Frame(self, background=base)
-            button = Button(holder, look, text, lambda v=value: self._pick(v), height=height)
-            button.configure(highlightbackground=base, padx=look.px(8))
-            button.pack(fill="both", expand=True)
-            last = column == len(choices) - 1
-            holder.grid(row=0, column=column, sticky="nsew", pady=1, padx=(1, int(last)))
-            self.columnconfigure(column, weight=1)
-            self.labels[value] = button
-        self.show(current)
+        c = look.colours
+        self.names = dict(choices)
+        self.current, self.command, self.over, self.ring = current, command, "", False
+        self.needs = [look.text.measure(text) + look.px(22) for text in self.names.values()]
+        super().__init__(
+            parent, look, mix(str(parent["background"]), c.hover, 0.8), c.edge,
+            width=sum(self.needs), height=look.px(height), takefocus=True, cursor="hand2",
+        )  # fmt: skip
+        self.bind("<Button-1>", lambda event: self._pick(self._at(event.x)))
+        self.bind("<Motion>", lambda event: self._hover(self._at(event.x)))
+        self.bind("<Leave>", lambda event: self._hover(""))
+        for key, step in (("<Left>", -1), ("<Right>", 1)):
+            self.bind(key, lambda event, s=step: self._move(s))
+        follow_keyboard(self, self._focus)
 
-    def _pick(self, value: str) -> None:
-        self.show(value)
-        self.command(value)
+    def _spans(self) -> dict[str, tuple[int, int]]:
+        """Where each choice is. Room that is left is shared equally."""
+        extra = (self.winfo_width() - sum(self.needs)) / len(self.needs)
+        spans, x = {}, 0.0
+        for name, need in zip(self.names, self.needs, strict=True):
+            spans[name] = round(x), round(x + need + extra)
+            x += need + extra
+        return spans
+
+    def _at(self, x: int) -> str:
+        return next((name for name, (a, b) in self._spans().items() if a <= x < b), "")
+
+    def _pick(self, name: str) -> None:
+        if name:
+            self.show(name)
+            self.command(name)
+
+    def _move(self, step: int) -> None:
+        names = list(self.names)
+        index = names.index(self.current) + step if self.current in names else 0
+        if 0 <= index < len(names):
+            self._pick(names[index])
+
+    def _hover(self, name: str) -> None:
+        if name != self.over:
+            self.over = name
+            self.draw()
+
+    def _focus(self, ring: bool) -> None:
+        self.ring = ring
+        self.draw()
 
     def show(self, current: str) -> None:
-        c = self.look.colours
-        for value, button in self.labels.items():
-            on = value == current
-            button.primary = on
-            button.base = c.accent if on else str(button.master["background"])
-            button.configure(background=button.base, foreground=c.on_accent if on else c.text)
+        self.current = current
+        self.draw()
+
+    def rename(self, name: str, text: str) -> None:
+        self.names[name] = text
+        self.draw()
+
+    def draw(self) -> None:
+        look, c = self.look, self.look.colours
+        self.edge = FOCUS if self.ring else c.edge
+        super().draw()
+        gap, height = look.px(3), self.winfo_height()
+        for name, (left, right) in self._spans().items():
+            on = name == self.current
+            if on:
+                size = right - left - 2 * gap, height - 2 * gap
+                self.pill = look.rounded(*size, c.accent, self.fill, radius=4)
+                self.create_image(left + gap, gap, image=self.pill, anchor="nw")
+            ink = c.on_accent if on else c.text if name == self.over else mix(c.text, c.quiet, 0.5)
+            middle = (left + right) // 2, height // 2
+            self.create_text(*middle, text=self.names[name], font=look.text, fill=ink)
 
 
-class Field(tk.Entry):
-    def __init__(self, parent: tk.Misc, look: Look, value: str, done: Callable, **options):
+class Field(Rounded):
+    """A line of text. ``done`` gets the text after Return or when the focus leaves."""
+
+    def __init__(self, parent: tk.Misc, look: Look, value: str, done: Callable, show: str = ""):
         c = look.colours
-        super().__init__(
-            parent, font=look.text, background=c.field, foreground=c.text, relief="flat",
-            insertbackground=c.text, highlightthickness=1, highlightbackground=c.edge,
-            highlightcolor=c.accent, borderwidth=look.px(7), selectbackground=c.accent,
-            selectforeground=c.on_accent, **options,
-        )  # fmt: skip
-        self.insert(0, value)
+        super().__init__(parent, look, c.field, c.edge, height=look.px(36), width=1)
         self.value, self.done = value, done
-        self.bind("<Return>", lambda event: self._done())
-        self.bind("<FocusOut>", lambda event: self._done())
+        self.entry = tk.Entry(
+            self, font=look.text, background=c.field, foreground=c.text, relief="flat", width=1,
+            insertbackground=c.text, highlightthickness=0, borderwidth=0, show=show,
+            selectbackground=c.accent, selectforeground=c.on_accent,
+        )  # fmt: skip
+        self.entry.insert(0, value)
+        self.pack_propagate(False)
+        self.entry.pack(fill="x", expand=True, padx=look.px(10))
+        self.bind("<Button-1>", lambda event: self.entry.focus_set())
+        self.entry.bind("<FocusIn>", lambda event: self.paint(c.field, c.accent))
+        self.entry.bind("<FocusOut>", lambda event: (self.paint(c.field, c.edge), self._done()))
+        self.entry.bind("<Return>", lambda event: self._done())
 
     def _done(self) -> None:
-        if self.get() != self.value:
-            self.value = self.get()
+        if self.entry.get() != self.value:
+            self.value = self.entry.get()
             self.done(self.value)
 
 
 class Choice(Button):
-    """A field that opens a menu."""
+    """A field that opens a list to choose from."""
 
     def __init__(
         self,
@@ -136,36 +246,81 @@ class Choice(Button):
         current: str,
         command: Callable[[str], object],
     ):
+        self.choices, self.current, self.chosen = choices, current, command
+        self.popup: tk.Toplevel | None = None
         super().__init__(parent, look, dict(choices).get(current, current), self._open)
-        c = look.colours
-        self.base = c.field
-        self.configure(background=c.field, anchor="w", justify="left")
-        arrow = tk.Label(self, image=look.icon("down", c.quiet, 16), background=c.field, bd=0)
-        arrow.place(relx=1, rely=0.5, x=-look.px(4), anchor="e")
-        arrow.bind("<Button-1>", lambda event: self.press())
-        self.menu = tk.Menu(
-            self, tearoff=False, font=look.text, background=c.field, foreground=c.text,
-            activebackground=c.accent, activeforeground=c.on_accent, borderwidth=0,
-        )  # fmt: skip
-        for value, text in choices:
-            self.menu.add_command(label=text, command=lambda v=value: command(v))
+        self["width"] = 1  # it gets the width of the column
+
+    def font_width(self, look: Look, text: str) -> int:
+        return 1
+
+    def draw_text(self, ink: str) -> None:
+        look, middle = self.look, self.winfo_height() // 2
+        room = self.winfo_width() - look.px(10 + 28)
+        text = shorten(self.text, self.font, room)
+        self.create_text(look.px(10), middle, text=text, font=self.font, fill=ink, anchor="w")
+        self.arrow = look.icon("down", look.colours.quiet, 18)
+        self.create_image(self.winfo_width() - look.px(8), middle, image=self.arrow, anchor="e")
 
     def _open(self) -> None:
-        self.menu.tk_popup(self.winfo_rootx(), self.winfo_rooty() + self.winfo_height())
+        if self.popup:
+            self._close()
+            return
+        look, c = self.look, self.look.colours
+        self.popup = popup = tk.Toplevel(self, background=c.field)
+        popup.overrideredirect(True)
+        rows = RowList(popup, look, self._choose, background=c.field)
+        rows.show([Row(value, text) for value, text in self.choices], self.current)
+        rows.pack(fill="both", expand=True, pady=look.px(4))
+        needed = max(look.text.measure(text) for _, text in self.choices) + look.px(64)
+        width, height = (
+            max(self.winfo_width(), needed),
+            look.px(8) + len(self.choices) * rows.height,
+        )
+        x, y = self.winfo_rootx(), self.winfo_rooty() + self.winfo_height() + look.px(4)
+        popup.geometry(f"{width}x{height}+{x}+{y}")
+        popup.update_idletasks()
+        screen.round_corners(popup)
+        popup.focus_force()
+        popup.bind("<FocusOut>", lambda event: self.after(120, self._close))
+        popup.bind("<Escape>", lambda event: self._close())
+
+    def _choose(self, value: str) -> None:
+        self._close()
+        self.command_done(value)
+
+    def command_done(self, value: str) -> None:
+        self.say(dict(self.choices)[value])
+        self.current = value
+        self.chosen(value)
+
+    def _close(self) -> None:
+        if self.popup:
+            self.popup.destroy()
+            self.popup = None
 
 
 class ScrollBar(tk.Canvas):
     """A plain bar without arrows. Hidden while everything is visible."""
 
-    def __init__(self, parent: tk.Misc, look: Look, command: Callable, across: bool = False):
+    def __init__(
+        self, parent: tk.Misc, look: Look, command: Callable, across: bool = False, ground: str = ""
+    ):
         self.look, self.command, self.across = look, command, across
         size = {"height" if across else "width": look.px(11)}
-        super().__init__(parent, background=str(parent["background"]), highlightthickness=0, **size)
+        ground = ground or str(parent["background"])
+        super().__init__(parent, background=ground, highlightthickness=0, **size)
         self.first, self.last, self.held = 0.0, 1.0, None
-        self.thumb = self.create_rectangle(0, 0, 0, 0, width=0, fill=look.colours.thumb)
+        self.over = False
         self.bind("<Configure>", lambda event: self._draw())
         self.bind("<Button-1>", self._press)
         self.bind("<B1-Motion>", self._drag)
+        self.bind("<Enter>", lambda event: self._hover(True))
+        self.bind("<Leave>", lambda event: self._hover(False))
+
+    def _hover(self, over: bool) -> None:
+        self.over = over
+        self._draw()
 
     def set(self, first: str, last: str) -> None:
         self.first, self.last = float(first), float(last)
@@ -179,9 +334,15 @@ class ScrollBar(tk.Canvas):
         hidden = self.last - self.first >= 0.9999
         size = max((self.last - self.first) * length, self.look.px(30))
         start = self.first / max(1 - (self.last - self.first), 1e-9) * (length - size)
-        a, b = self.look.px(2), thick - self.look.px(2)
-        box = (start, a, start + size, b) if self.across else (a, start, b, start + size)
-        self.coords(self.thumb, *(0, 0, 0, 0) if hidden else box)
+        self.delete("all")
+        if not hidden:
+            c, gap = self.look.colours, self.look.px(2 if self.over else 3)
+            broad = thick - 2 * gap
+            shape = (round(size), broad) if self.across else (broad, round(size))
+            at = (round(start), gap) if self.across else (gap, round(start))
+            fill = mix(c.thumb, c.quiet, 0.4) if self.over else c.thumb
+            self.thumb = self.look.rounded(*shape, fill, str(self["background"]), radius=9)
+            self.create_image(*at, image=self.thumb, anchor="nw")
         self.start, self.size = start, size
 
     def _press(self, event: tk.Event) -> None:
@@ -241,15 +402,18 @@ class RowList(tk.Frame):
         pick: Callable[[object], object] | None = None,
         two_lines: bool = False,
         columns: bool = False,
+        background: str = "",
     ):
-        c = look.colours
-        super().__init__(parent, background=c.side)
+        self.ground = background or look.colours.side
+        super().__init__(parent, background=self.ground)
         self.look, self.pick, self.two_lines, self.columns = look, pick, two_lines, columns
         self.rows: Sequence[Row] = ()
         self.current: object = None
         self.top, self.over = 0, -1
         self.height = look.px(50 if two_lines else 32)
-        self.canvas = tk.Canvas(self, background=c.side, highlightthickness=0, width=1, height=1)
+        self.canvas = tk.Canvas(
+            self, background=self.ground, highlightthickness=0, width=1, height=1
+        )
         self.bar = ScrollBar(self, look, self._yview)
         self.bar.pack(side="right", fill="y")
         self.canvas.pack(side="left", fill="both", expand=True)
@@ -302,14 +466,21 @@ class RowList(tk.Frame):
         c, px, canvas = self.look.colours, self.look.px, self.canvas
         self.top = min(max(self.top, 0), self._limit())
         canvas.delete("all")
-        width, height = canvas.winfo_width(), canvas.winfo_height()
+        canvas["cursor"] = "hand2" if self.over >= 0 else ""
+        width, height, side = canvas.winfo_width(), canvas.winfo_height(), px(6)
+        self.shapes = []
         for index in range(self.top // self.height, len(self.rows)):
             y = index * self.height - self.top
             if y >= height:
                 break
             row, middle = self.rows[index], y + self.height // 2
-            if index == self.over or (row.key == self.current and row.key is not None):
-                canvas.create_rectangle(0, y, width, y + self.height, width=0, fill=c.hover)
+            on = row.key == self.current and row.key is not None
+            if on or index == self.over:
+                fill = mix(self.ground, c.accent, 0.2) if on else c.hover
+                size = width - 2 * side, self.height - px(2)
+                shape = self.look.rounded(*size, fill, self.ground)
+                self.shapes.append(shape)
+                canvas.create_image(side, y + px(1), image=shape, anchor="nw")
             font, left = self.look.bold if row.heading else self.look.text, px(14)
             note_colour = row.note_colour or c.quiet
             if self.two_lines and not row.heading:
@@ -366,6 +537,51 @@ class Paragraph(tk.Label):
     def _wrap(self, width: int) -> None:
         if width > 1 and abs(int(str(self["wraplength"])) - width) > 1:
             self["wraplength"] = width
+
+
+class Card(Rounded):
+    """A paragraph on a ground of its own. With ``pick`` it can be chosen."""
+
+    def __init__(self, parent: tk.Misc, look: Look, text: str, pick: Callable | None = None):
+        c = look.colours
+        super().__init__(parent, look, c.hover, c.edge if pick else "", width=1, height=1)
+        label = Paragraph(self, look, text, background=c.hover)
+        label.pack(fill="x", padx=look.px(11), pady=look.px(9))
+        if pick:
+            self.configure(cursor="hand2", takefocus=True)
+            for widget in (self, label):
+                widget.bind("<Button-1>", lambda event: pick())
+            for event in ("<Return>", "<space>"):
+                self.bind(event, lambda event: pick())
+            self.bind("<Enter>", lambda event: self.paint(c.hover, c.accent))
+            self.bind("<Leave>", lambda event: self.paint(c.hover, c.edge))
+            follow_keyboard(self, lambda on: self.paint(c.hover, FOCUS if on else c.edge))
+
+
+class Progress(tk.Canvas):
+    """A thin bar for work that takes a while. ``show(None)`` hides it."""
+
+    def __init__(self, parent: tk.Misc, look: Look):
+        self.look, self.share = look, None
+        self.size = look.px(120), look.px(5)
+        super().__init__(
+            parent, width=self.size[0], height=self.size[1], highlightthickness=0,
+            background=str(parent["background"]),
+        )  # fmt: skip
+
+    def show(self, share: float | None) -> None:
+        if share == self.share:
+            return
+        self.share = share
+        self.delete("all")
+        if share is not None:
+            (width, height), ground = self.size, str(self["background"])
+            track = mix(ground, "#ffffff", 0.3)
+            self.track = self.look.rounded(width, height, track, ground, radius=3)
+            self.create_image(0, 0, image=self.track, anchor="nw")
+            done = max(round(width * share), height)
+            self.bar = self.look.rounded(done, height, "#ffffff", track, radius=3)
+            self.create_image(0, 0, image=self.bar, anchor="nw")
 
 
 def line(parent: tk.Misc, look: Look, side: str) -> tk.Frame:

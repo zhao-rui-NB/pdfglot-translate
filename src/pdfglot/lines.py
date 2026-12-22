@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import re
 import statistics
+from bisect import bisect_right
 from collections import Counter
 from dataclasses import replace
-from itertools import pairwise
+from itertools import pairwise, takewhile
 
 from .geometry import centre_in, union
 from .languages import is_han
@@ -159,18 +160,15 @@ def find_gutters(rows: list[list[Glyph]]) -> list[float]:
 def drawn_bullets(glyphs: list[Glyph]) -> list[Glyph]:
     """Old programs draw a list marker as a full stop, much larger than the text after it."""
     result = []
+    ink = sorted((g for g in glyphs if g.text.strip()), key=lambda g: g.bbox[0])
     for glyph in glyphs:
         if glyph.text == ".":
-            x, y = glyph.origin
-            row = [
-                g.size
-                for g in glyphs
-                if g.text.strip()
-                and 0 < g.bbox[0] - x < 1.5 * glyph.size
-                and abs(g.origin[1] - y) < 0.12 * glyph.size
-            ]
-            if row and 2 * max(row) < glyph.size:
-                box = glyph.bbox[0], y - 0.15 * glyph.size, glyph.bbox[2], y
+            (x, y), size = glyph.origin, glyph.size
+            first = bisect_right(ink, x, key=lambda g: g.bbox[0])
+            near = takewhile(lambda g, end=x + 1.5 * size: g.bbox[0] < end, ink[first:])
+            row = [g.size for g in near if abs(g.origin[1] - y) < 0.12 * size]
+            if row and 2 * max(row) < size:
+                box = glyph.bbox[0], y - 0.15 * size, glyph.bbox[2], y
                 glyph = replace(glyph, text="•", bbox=box)
         result.append(glyph)
     return result

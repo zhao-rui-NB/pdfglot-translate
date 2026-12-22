@@ -175,6 +175,10 @@ class Session:
             return self.pages[number]
         with clear_errors():
             result = self.document.recognise(number, self.settings.source, with_parts=True)
+        return self._add(result)
+
+    def _add(self, result: PageResult) -> _Page:
+        number = result.number
         blocks: dict[str, Block] = {}
         parts: set[str] = set()
         seen: Counter[str] = Counter()
@@ -476,14 +480,24 @@ class Session:
 
     def export(
         self, target: Path, numbers: list[int], bilingual: bool = True
-    ) -> Iterator[int | list[PageResult]]:
-        """Write the PDF. Yields the number of each prepared page and at last the results."""
+    ) -> Iterator[tuple[int, int] | list[PageResult]]:
+        """Write the PDF. Yields how many pages of how many are ready, and at last the results."""
         if target.exists() and target.samefile(self.source):
             raise PdfglotError("不能覆蓋原本的 PDF，請換一個檔名")
-        results = []
-        for number in numbers:
-            results.append(self._prepare(number))
-            yield number
+        # A page without a translation is copied as it is, without recognising it
+        translated = [
+            number
+            for number in numbers
+            if any(entry.shown is not None for entry in self.entries.get(number, {}).values())
+        ]
+        prepared = {n: self._prepare(n) for n in translated if n in self.pages}
+        others = [number for number in translated if number not in prepared]
+        with clear_errors():
+            for result in self.document.recognise_all(others, self.settings.source, True):
+                self._add(result)
+                prepared[result.number] = self._prepare(result.number)
+                yield len(prepared), len(translated)
+        results = [prepared.get(number) or PageResult(number) for number in numbers]
         self.fonts.reset()
         new = target.with_name(target.name + ".new")
         try:

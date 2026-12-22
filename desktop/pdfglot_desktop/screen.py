@@ -23,7 +23,7 @@ if sys.platform == "win32":
     ]  # fmt: skip
 
     PER_MONITOR_AWARE_V2 = -4
-    ROOT, LEFT_BUTTON, DARK_TITLE = 2, 1, 20
+    ROOT, LEFT_BUTTON, DARK_TITLE, CORNERS, ROUND = 2, 1, 20, 33, 2
 
     def be_scale_aware() -> None:
         """Without this, Windows enlarges a blurred picture of the window."""
@@ -51,8 +51,15 @@ if sys.platform == "win32":
             return False
 
     def colour_title(window: tk.Misc, dark: bool) -> None:
-        value = ctypes.c_int(dark)
-        _dwm.DwmSetWindowAttribute(_frame(window), DARK_TITLE, ctypes.byref(value), 4)
+        _set(window, DARK_TITLE, dark)
+
+    def round_corners(window: tk.Misc) -> None:
+        """Round corners and a shadow for menus. Windows 10 ignores it."""
+        _set(window, CORNERS, ROUND)
+
+    def _set(window: tk.Misc, attribute: int, value: int) -> None:
+        number = ctypes.c_int(value)
+        _dwm.DwmSetWindowAttribute(_frame(window), attribute, ctypes.byref(number), 4)
 
 else:
 
@@ -69,4 +76,7 @@ else:
         return False
 
     def colour_title(window: tk.Misc, dark: bool) -> None:
+        pass
+
+    def round_corners(window: tk.Misc) -> None:
         pass

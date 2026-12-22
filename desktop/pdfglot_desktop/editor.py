@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pdfglot.session import BlockView
 
 from .look import Look
-from .widgets import Button, Paragraph, ScrollArea, ScrollBar, Segments
+from .widgets import Button, Card, Paragraph, Rounded, ScrollArea, ScrollBar, Segments
 
 PAUSE = 700  # milliseconds without typing before the page is written again
 KINDS = {
@@ -89,7 +89,7 @@ class Editor(tk.Frame):
         self.state.pack(side="right")
         self._pack(Paragraph(inside, look, "原文", c.quiet), 12)
         source = view.source if len(view.source) < 1500 else view.source[:1500] + "…"
-        self._pack(Paragraph(inside, look, source, background=c.hover, padx=px(10), pady=px(8)), 4)
+        self._pack(Card(inside, look, source), 4)
         self.reason = Note(inside, look, c.quiet, 10)
         self.reason.pack(fill="x", padx=(px(14), px(4)))
         if not view.can_translate:
@@ -99,18 +99,20 @@ class Editor(tk.Frame):
         self.choice = Segments(inside, look, choices, "", self._choose_mode, height=40)
         self._pack(self.choice, 10)
         self._pack(Paragraph(inside, look, "譯文，直接在這裡改，頁面會跟著變", c.quiet), 14)
-        box = self._pack(tk.Frame(inside, background=c.field), 4)
-        box.configure(highlightthickness=1, highlightbackground=c.edge, highlightcolor=c.accent)
+        box = self._pack(Rounded(inside, look, c.field, c.edge, width=1), 4)
         self.text = tk.Text(
             box, font=look.input, background=c.field, foreground=c.text, insertbackground=c.text,
-            relief="flat", borderwidth=0, padx=px(10), pady=px(8), wrap="char", undo=True, height=4,
+            relief="flat", borderwidth=0, padx=px(6), pady=px(4), wrap="char", undo=True, height=4,
             width=1, spacing2=px(4), selectbackground=c.accent, selectforeground=c.on_accent,
             highlightthickness=0,
         )  # fmt: skip
-        bar = ScrollBar(box, look, self.text.yview)
+        bar = ScrollBar(box, look, self.text.yview, ground=c.field)
         self.text.configure(yscrollcommand=bar.set)
-        bar.pack(side="right", fill="y")
-        self.text.pack(side="left", fill="both", expand=True)
+        edge = px(5)  # keeps the square text away from the round corners
+        bar.pack(side="right", fill="y", padx=(0, 1), pady=edge)
+        self.text.pack(side="left", fill="both", expand=True, padx=(edge, 0), pady=edge)
+        self.text.bind("<FocusIn>", lambda event: box.paint(c.field, c.accent))
+        self.text.bind("<FocusOut>", lambda event: box.paint(c.field, c.edge))
         self._put(view.text)
         self.text.bind("<<Modified>>", self._typed)
         self.message = Note(inside, look, c.warn, 6)
@@ -141,10 +143,10 @@ class Editor(tk.Frame):
             self.reason.tell("")
         if self.text:
             kept = view.state in ("kept", "original")
-            self.choice.labels["use"]["text"] = "改成要翻譯" if view.state == "kept" else "使用譯文"
+            self.choice.rename("use", "改成要翻譯" if view.state == "kept" else "使用譯文")
             self.choice.show("keep" if kept else "use" if view.text else "")
             self.message.tell(message)
-            self.again.configure(text="請模型重翻")
+            self.again.say("請模型重翻")
             self.again.enable(True)
             typed = _joined(self._typed_text())
             if self.follows and typed == self.known and typed != view.text:  # never while typing
@@ -195,7 +197,7 @@ class Editor(tk.Frame):
         self.send(command, self.view.page, self.view.id, *values)
 
     def _wait(self) -> None:
-        self.again.configure(text="翻譯中…")
+        self.again.say("翻譯中…")
         self.again.enable(False)
         self.message.tell("")
 
@@ -226,7 +228,7 @@ class Editor(tk.Frame):
         """Show the translations the model suggests."""
         look, c, px = self.look, self.look.colours, self.look.px
         self._clear_offers()
-        self.again.configure(text="請模型重翻")
+        self.again.say("請模型重翻")
         self.again.enable(True)
         others = [(text, shown) for text, shown in choices if shown != self.view.text]
         if not others:
@@ -235,21 +237,15 @@ class Editor(tk.Frame):
             return
         Paragraph(self.offers, look, "選一個比較好的翻法", c.quiet).pack(fill="x")
         for text, shown in others:
-            card = Paragraph(
-                self.offers, look, shown, background=c.hover, padx=px(10), pady=px(9),
-                cursor="hand2", highlightthickness=1, highlightbackground=c.edge, takefocus=True,
-                highlightcolor=c.accent,
-            )  # fmt: skip
+            card = Card(self.offers, look, shown, lambda chosen=text: self._pick(chosen))
             card.pack(fill="x", pady=(px(8), 0))
-            for event in ("<Button-1>", "<Return>", "<space>"):
-                card.bind(event, lambda e, chosen=text: self._pick(chosen))
 
     def _pick(self, text: str) -> None:
         self._clear_offers()
         self._press("choose", text)
 
     def unanswered(self, message: str) -> None:
-        self.again.configure(text="請模型重翻")
+        self.again.say("請模型重翻")
         self.again.enable(True)
         self.message.tell(message)
         if self.view.state in ("kept", "original"):

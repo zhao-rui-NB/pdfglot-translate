@@ -75,20 +75,33 @@ def compare_pages(before: Path, after: Path, checks: list[PageCheck]) -> int:
 
 
 def changed_outside(
-    before: Path, after: bytes, index: int, boxes: list[Box], corner: tuple[float, float]
-) -> bool:
-    """Whether a page changed anywhere except in the given boxes."""
+    pages: list[tuple[int, list[Box], tuple[float, float]]], before: Path, after: Path
+) -> list[bool]:
+    """Whether pages changed anywhere except in the given boxes.
+
+    A page is given as its index, its boxes and its top left corner.
+    """
     with pdfium.PdfDocument(before) as old, pdfium.PdfDocument(after) as new:
         if len(old) != len(new):
-            return True
-        for scale in (SCALE, SECOND_SCALE):
-            images = [render(document, index, scale) for document in (old, new)]
-            for image in images:
-                draw = ImageDraw.Draw(image)
-                for x0, top, x1, bottom in boxes:
-                    area = (x0 - corner[0] - 4, top - corner[1] - 4)
-                    area += (x1 - corner[0] + 4, bottom - corner[1] + 4)
-                    draw.rectangle([v * scale for v in area], fill="white")
-            if compare_images(*images)[1] <= INVISIBLE_DIFFERENCE:
-                return False
+            return [True] * len(pages)
+        return [_changed_outside(old, new, *page) for page in pages]
+
+
+def _changed_outside(
+    old: pdfium.PdfDocument,
+    new: pdfium.PdfDocument,
+    index: int,
+    boxes: list[Box],
+    corner: tuple[float, float],
+) -> bool:
+    for scale in (SCALE, SECOND_SCALE):
+        images = [render(document, index, scale) for document in (old, new)]
+        for image in images:
+            draw = ImageDraw.Draw(image)
+            for x0, top, x1, bottom in boxes:
+                area = (x0 - corner[0] - 4, top - corner[1] - 4)
+                area += (x1 - corner[0] + 4, bottom - corner[1] + 4)
+                draw.rectangle([v * scale for v in area], fill="white")
+        if compare_images(*images)[1] <= INVISIBLE_DIFFERENCE:
+            return False
     return True

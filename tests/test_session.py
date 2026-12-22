@@ -227,3 +227,20 @@ def test_old_pages_are_forgotten_but_not_their_work(start, monkeypatch):
     assert list(session.pages) == [2]
     assert session.view(1, name).text == "3.3 自己的翻譯"
     assert list(session.pages) == [1]
+
+
+def test_export_does_not_read_untranslated_pages(start, tmp_path, monkeypatch):
+    session = start()
+    finish(session, 1)
+    session.pages.clear()
+    read = []
+    recognise = session.document.recognise
+
+    def watch(number, *others):
+        read.append(number)
+        return recognise(number, *others)
+
+    monkeypatch.setattr(session.document, "recognise", watch)
+    *_, results = session.export(tmp_path / "out.pdf", [1, 2])
+    assert read == [1]
+    assert [bool(result.placed) for result in results] == [True, False]

@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import pdfplumber
@@ -25,6 +26,7 @@ from .layout import Placed, place
 from .markup import words_of
 from .model import Block, Box, Glyph, PageContent, PdfglotError, UnsupportedPage
 from .reader import read_page
+from .workers import in_chunks, one_by_one, pack, unpack
 from .writer import Canvas, draw_placed, make_bilingual, move_links, remove
 
 NEIGHBOURS = 3  # pages before and after that are searched for running headers
@@ -93,6 +95,14 @@ class Document:
         plumber_page.close()
         return result
 
+    def recognise_all(
+        self, numbers: list[int], language: Language, with_parts: bool = False
+    ) -> Iterator[PageResult]:
+        """Recognise many pages, on several processor cores if it is worth it."""
+        parts = in_chunks(_recognise_part, numbers, self.source, language, with_parts)
+        unpacked = ((part, data and unpack(data, self.pdf)) for part, data in parts)
+        return one_by_one(unpacked, lambda number: self.recognise(number, language, with_parts))
+
     def write_page(self, result: PageResult, target: Path | BytesIO, fonts: Fonts) -> None:
         """Save one translated page as a file of its own."""
         with self._borrowed(), pikepdf.new() as single:
@@ -114,11 +124,7 @@ class Document:
             fonts.finish(pdf)
 
             # Check before the pages are put side by side
-            single = BytesIO()
-            pdf.save(single)
-            for result in results:
-                if result.content is not None:
-                    result.damaged = self._is_damaged(single.getvalue(), result)
+            self._check([result for result in results if result.content is not None])
             if len(numbers) < len(pdf.pages):
                 kept = {pdf.pages[n - 1].obj.objgen for n in numbers}
                 for result in results:
@@ -129,10 +135,20 @@ class Document:
                     make_bilingual(pdf.pages[number - 1], original.pages[number - 1], before, pdf)
             save(pdf, target, numbers)
 
-    def _is_damaged(self, after: bytes, result: PageResult) -> bool:
-        boxes = [b.box for b, _ in result.placed] + [p.box for _, p in result.placed]
-        corner = self.plumber.pages[result.number - 1].cropbox[:2]
-        return changed_outside(self.source, after, result.number - 1, boxes, corner)
+    def _check(self, results: list[PageResult]) -> None:
+        """Note which pages changed outside of the translated blocks."""
+        pages = []
+        for result in results:
+            boxes = [b.box for b, _ in result.placed] + [p.box for _, p in result.placed]
+            corner = self.plumber.pages[result.number - 1].cropbox[:2]
+            pages.append((result.number - 1, boxes, corner))
+        with TemporaryDirectory() as folder:
+            after = Path(folder) / "after.pdf"
+            self.pdf.save(after)
+            parts = in_chunks(changed_outside, pages, self.source, after)
+            damaged = one_by_one(parts, lambda page: changed_outside([page], self.source, after)[0])
+            for result, is_damaged in zip(results, damaged, strict=True):
+                result.damaged = is_damaged
 
     @contextmanager
     def _borrowed(self) -> Iterator[None]:
@@ -153,6 +169,14 @@ class Document:
             for obj, before in pages:
                 before.pop("/Parent", None)  # belongs to the page tree
                 _put_back(obj, before, "/Parent")
+
+
+def _recognise_part(
+    numbers: list[int], source: Path, language: Language, with_parts: bool
+) -> bytes:
+    """Runs in another process."""
+    with Document(source) as document:
+        return pack([document.recognise(number, language, with_parts) for number in numbers])
 
 
 def _put_back(obj: Any, before: dict[str, Any], *ignored: str) -> None:

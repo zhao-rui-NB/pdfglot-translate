@@ -215,16 +215,16 @@ class Core:
     def do_export(self, target: Path, numbers: list[int], bilingual: bool) -> None:
         results = []
         for step in self.session.export(target, numbers, bilingual):
-            if isinstance(step, int):
-                self.send("exporting", step)
+            if isinstance(step, tuple):
+                self.send("exporting", *step)
             else:
                 results = step
-        blocks = [block for result in results for block in result.blocks]
+        failed = [review for review in self.session.reviews() if review.state == "failed"]
         self.send(
             "exported",
             target,
             sum(len(result.placed) for result in results),
-            sum(block.problem not in (None, "保留原文") for block in blocks),
+            sum(review.page in numbers for review in failed),
             [result.number for result in results if result.damaged],
         )
 

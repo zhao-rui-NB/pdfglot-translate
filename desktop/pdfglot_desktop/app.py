@@ -26,13 +26,14 @@ from .preferences import Preferences, data_folder
 from .render import Renderer
 from .sidebar import PANEL_CLASSES, IconBar, Panel
 from .viewer import PageData, Position, Viewer
-from .widgets import Button, Segments, line
+from .widgets import Button, Progress, Segments, line
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
 except ImportError:  # the app works without dropping files
     TkinterDnD = None
 
+SIZES = (70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 180, 200)  # percent, of the interface
 POLL = 25  # milliseconds between two looks at the core and the renderer
 MODES = [("both", "左右對照"), ("translation", "只看譯文"), ("original", "只看原文")]
 
@@ -69,10 +70,12 @@ class App:
         self.root.bind("<Configure>", self._configured)
         self.root.bind_all("<MouseWheel>", self._wheel)
         self.root.bind_all("<Control-MouseWheel>", self._zoom_wheel)
+        self.root.bind_all("<Shift-MouseWheel>", self._side_wheel)
         for key, action in {
-            "o": self.ask_file, "e": self.ask_export, "plus": lambda: self.zoom(1),
-            "equal": lambda: self.zoom(1), "minus": lambda: self.zoom(-1),
-            "0": lambda: self.zoom(0),
+            "o": self.ask_file, "e": self.ask_export, "plus": lambda: self.zoom_all(1),
+            "equal": lambda: self.zoom_all(1), "minus": lambda: self.zoom_all(-1),
+            "0": lambda: self.zoom_all(0), "KP_Add": lambda: self.zoom_all(1),
+            "KP_Subtract": lambda: self.zoom_all(-1),
         }.items():  # fmt: skip
             self.root.bind(f"<Control-{key}>", lambda event, a=action: a())
         self.root.after(POLL, self._poll)
@@ -103,6 +106,7 @@ class App:
         self.asked: int | None = None  # page the core was asked for
         self.stale: set[int] = set()  # pages that look different now
         self.message = ""
+        self.exported: float | None = None  # share of a running export
 
     def run(self) -> None:
         self.check_server()
@@ -115,7 +119,7 @@ class App:
     def _start_core(self) -> None:
         here, there = multiprocessing.Pipe()
         context = multiprocessing.get_context("spawn")
-        self.process = context.Process(target=serve, args=(there, self.folder), daemon=True)
+        self.process = context.Process(target=serve, args=(there, self.folder))
         self.process.start()
         there.close()  # so that the end of the process ends the connection
         self.pipe = here
@@ -179,7 +183,7 @@ class App:
             self.close()
         if command == "view":
             self.asked = None
-        self.message = "發生問題，請看訊息"
+        self.message, self.exported = "發生問題，請看訊息", None
         self._refresh()
         messagebox.showerror("PDFGlot", message)
         self.message = ""
@@ -387,16 +391,17 @@ class App:
             "PDFGlot", f"有 {missing} 頁還沒有翻完，這些地方會是原文。還是要匯出嗎？"
         ):
             return
-        self.message = "正在匯出"
+        self.message, self.exported = "正在匯出", 0.0
         self._show_status()
         self.send("export", Path(name), numbers, bilingual)
 
-    def on_exporting(self, number: int) -> None:
-        self.message = f"正在匯出第 {number} 頁"
+    def on_exporting(self, done: int, total: int) -> None:
+        self.message = f"正在匯出，準備好 {done} / {total} 頁" if done < total else "正在寫入檔案"
+        self.exported = done / total
         self._show_status()
 
     def on_exported(self, target: Path, placed: int, failed: int, damaged: list[int]) -> None:
-        self.message = f"已匯出 {target.name}"
+        self.message, self.exported = f"已匯出 {target.name}", None
         self._show_status()
         text = f"已經匯出到\n{target}\n\n放進了 {placed} 段譯文。"
         if failed:
@@ -501,6 +506,15 @@ class App:
         self._setting("theme", theme)
         self.root.after_idle(self.build)
 
+    def zoom_all(self, direction: int) -> None:
+        """Make all letters, icons and controls larger or smaller. 0 goes back to 100 %."""
+        now = self.preferences.zoom
+        steps = [z for z in SIZES if (z > now if direction > 0 else z < now)]
+        new = 100 if direction == 0 else (steps or [now])[0 if direction > 0 else -1]
+        if new != now:
+            self._setting("zoom", new)
+            self.root.after_idle(self.build)
+
     def set_format(self, value: str) -> None:
         self._setting("bilingual", value == "both")
 
@@ -532,10 +546,10 @@ class App:
         for child in self.root.winfo_children():
             child.destroy()
         self.viewer, self.editor = None, None
-        self.look = look = Look(self.root, self.is_dark, self.scale)
+        self.look = look = Look(self.root, self.is_dark, self.scale, self.preferences.zoom / 100)
         c, px = look.colours, look.px
         self.root.configure(background=c.centre)
-        self.root.minsize(px(860), px(480))
+        self.root.minsize(round(860 * self.scale), round(480 * self.scale))
         screen.colour_title(self.root, look.dark)
 
         footer = tk.Frame(self.root, background=c.status)
@@ -545,6 +559,8 @@ class App:
         self.left_status.pack(side="left", padx=(px(14), px(20)), pady=px(3))
         self.middle_status = tk.Label(footer, **options)
         self.middle_status.pack(side="left")
+        self.progress = Progress(footer, look)
+        self.progress.pack(side="left", padx=px(12))
         self.right_status = tk.Label(footer, **options)
         self.right_status.pack(side="right", padx=px(14))
 
@@ -585,9 +601,7 @@ class App:
         options = {"background": c.centre, "foreground": c.text}
         tk.Label(box, text=title, font=look.title, **options).pack()
         if not self.path:
-            Button(box, look, "選擇檔案", self.ask_file, primary=True).pack(
-                pady=look.px(18), ipadx=look.px(10)
-            )
+            Button(box, look, "選擇檔案", self.ask_file, primary=True).pack(pady=look.px(18))
             options["foreground"] = c.quiet
             hint = "在左側的「翻譯設定」選頁數、模型和翻譯方向"
             tk.Label(box, text=hint, font=look.text, **options).pack()
@@ -609,15 +623,16 @@ class App:
         Button(head, look, "匯出 PDF", self.ask_export, primary=True, height=32).pack(
             side="right", padx=px(10)
         )
-        Segments(head, look, MODES, self.position.mode, self._set_mode, height=30).pack(
+        Segments(head, look, MODES, self.position.mode, self._set_mode, height=32).pack(
             side="right"
         )
         zoom = tk.Frame(head, background=c.bar)
         zoom.pack(side="right", padx=px(12))
         self.percent = None
         for text, step in (("−", -1), ("", 0), ("+", 1)):
-            button = Button(zoom, look, text, lambda s=step: self.zoom(s), height=30)
-            button.configure(padx=px(8), highlightbackground=c.bar)
+            button = Button(
+                zoom, look, text, lambda s=step: self.zoom(s), quiet=True, height=32, padding=9
+            )
             button.pack(side="left")
             if step == 0:
                 self.percent = button
@@ -644,13 +659,13 @@ class App:
     def _set_mode(self, mode: str) -> None:
         self.viewer.set_mode(mode)
 
-    def zoom(self, direction: int) -> None:
+    def zoom(self, direction: int, at: tuple[int, int] | None = None) -> None:
         if self.viewer:
-            self.viewer.zoom(direction)
+            self.viewer.zoom(direction, at)
 
     def _moved(self) -> None:
         if self.viewer and self.percent:
-            self.percent["text"] = f"{self.viewer.percent}%"
+            self.percent.say(f"{self.viewer.percent}%")
         if self.panel == "files" and self.current_panel:
             self.current_panel.moved()
 
@@ -680,6 +695,8 @@ class App:
         else:
             text = ""
         self.middle_status["text"] = text
+        share = done / len(self.wanted) if self.running and self.wanted else None
+        self.progress.show(self.exported if self.exported is not None else share)
         count = sum(review.state == "changed" for review in self.reviews)
         edits = f"你改過 {count} 段" if count else "還沒有修改"
         self.right_status["text"] = (
@@ -722,22 +739,35 @@ class App:
             self.build()
         self.root.after(3000, self._watch_theme)
 
-    def _wheel(self, event: tk.Event) -> None:
-        """Turn what is under the mouse, whatever has the focus."""
+    def _under(self, event: tk.Event, method: str) -> tk.Misc | None:
+        """The closest widget under the mouse that has this method."""
         try:
             widget = self.root.winfo_containing(event.x_root, event.y_root)
-        except KeyError:  # a menu
-            return
-        while widget is not None:
+        except KeyError:  # a window that is not ours
+            return None
+        while widget is not None and not hasattr(widget, method):
             if isinstance(widget, tk.Text) and widget.yview() != (0.0, 1.0):
-                return  # it scrolls by itself
-            if hasattr(widget, "on_wheel"):
-                widget.on_wheel(-event.delta / 120)
-                return
+                return None  # it scrolls by itself
             widget = widget.master
+        return widget
+
+    def _wheel(self, event: tk.Event) -> None:
+        """Turn what is under the mouse, whatever has the focus."""
+        widget = self._under(event, "on_wheel")
+        if widget:
+            widget.on_wheel(-event.delta / 120)
+
+    def _side_wheel(self, event: tk.Event) -> None:
+        widget = self._under(event, "on_side_wheel")
+        if widget:
+            widget.on_side_wheel(-event.delta / 120)
 
     def _zoom_wheel(self, event: tk.Event) -> None:
-        self.zoom(1 if event.delta > 0 else -1)
+        """Make the pages larger or smaller around the mouse."""
+        if self._under(event, "on_side_wheel"):
+            canvas = self.root.winfo_containing(event.x_root, event.y_root)
+            at = event.x_root - canvas.winfo_rootx(), event.y_root - canvas.winfo_rooty()
+            self.zoom(1 if event.delta > 0 else -1, at)
 
     def _callback_failed(self, *error: object) -> None:
         import traceback

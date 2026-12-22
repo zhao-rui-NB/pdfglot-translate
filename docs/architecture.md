@@ -21,6 +21,7 @@ and draws new text on top. Everything else keeps its original instructions.
 | `writer.py` | Removes glyphs, draws original and Chinese text, moves links, builds bilingual pages |
 | `check.py` | Compares the result with the original |
 | `report.py` | Report in Chinese |
+| `workers.py` | Several processes for long documents: recognising pages and checking the result |
 | `document.py` | An open PDF: recognises pages, puts translations on them, saves the result |
 | `pipeline.py` | The commands `translate`, `inspect` and `roundtrip` |
 | `session.py` | Page by page work with changes by hand and saved work, for the desktop app |
@@ -87,8 +88,12 @@ process stops, the window starts a new one and opens the saved work again. Work 
 the content of the PDF, and each block by its text and place, so old work never lands on
 another block.
 
+**Export.** A page without a translation is copied as it is. Other pages are recognised again,
+in several processes if there are many. A recognised page refers to objects of the PDF, which
+travel between processes as their number in the file.
+
 **Monitors.** All sizes, also those of fonts, are pixels computed for the scale of the
-monitor. When the window lands on a monitor with another scale, everything in it is built
+monitor and the size a person chose for the interface. When the window lands on a monitor with another scale, everything in it is built
 again from the state of the app. Nothing is stretched, so nothing drifts.
 
 **Licences.** PyMuPDF is not used because of its AGPL licence. No code is copied from

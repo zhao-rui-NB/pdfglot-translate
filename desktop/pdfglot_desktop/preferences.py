@@ -22,6 +22,7 @@ class Preferences:
     theme: str = "system"  # system, light or dark
     bilingual: bool = True  # exported file: original left, translation right
     marks: bool = False
+    zoom: int = 100  # percent, of the whole interface
     url: str = Settings.url
     model: str = ""  # empty: the only one that is loaded
     direction: str = "en>zh-TW"

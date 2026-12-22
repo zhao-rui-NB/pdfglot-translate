@@ -13,7 +13,7 @@ from PIL import ImageTk
 
 from pdfglot.session import BlockView
 
-from .look import CHANGED, FAILED, KEPT, SELECTED, TRANSLATED, Look
+from .look import CHANGED, FAILED, KEPT, SELECTED, TRANSLATED, Look, mix
 from .render import Job, Renderer
 from .widgets import ScrollBar
 
@@ -65,8 +65,8 @@ class Viewer(tk.Frame):
         self.over: tuple[int, str] | None = None
         self.tops: list[int] = []
         self.canvases: dict[str, tk.Canvas] = {}
-        self.down = ScrollBar(self, look, self._yview)
-        self.across = ScrollBar(self, look, self._xview, across=True)
+        self.down = ScrollBar(self, look, self._yview, ground=look.colours.centre)
+        self.across = ScrollBar(self, look, self._xview, True, look.colours.centre)
         self.down.grid(row=0, column=2, sticky="ns")
         self.across.grid(row=1, column=0, columnspan=2, sticky="ew")
         self.rowconfigure(0, weight=1)
@@ -87,7 +87,12 @@ class Viewer(tk.Frame):
                 xscrollincrement=1, yscrollincrement=1, takefocus=True,
             )  # fmt: skip
             canvas.grid(row=0, column=column, sticky="nsew", padx=(column, 0))  # a line between
-            canvas.bind("<Button-1>", lambda event, s=side: self._press(event, s))
+            canvas.bind("<Button-1>", self._press)
+            canvas.bind("<Button-2>", self._press)
+            canvas.bind("<B1-Motion>", self._drag)
+            canvas.bind("<B2-Motion>", self._drag)
+            canvas.bind("<ButtonRelease-1>", lambda event, s=side: self._release(event, s))
+            canvas.bind("<ButtonRelease-2>", lambda event: self._release(event, None))
             canvas.bind("<Motion>", lambda event, s=side: self._set_over(self._find(event, s)))
             canvas.bind("<Leave>", lambda event: self._set_over(None))
             for key, share in (("Next", 0.9), ("space", 0.9), ("Prior", -0.9), ("Down", 0.1),
@@ -118,7 +123,7 @@ class Viewer(tk.Frame):
         self.pad, self.label = px(16), px(26)
         usual = Counter(round(x1 - x0) for x0, _, x1, _ in self.frames).most_common(1)[0][0]
         if self.position.zoom:
-            self.scale = self.position.zoom * POINT * self.look.scale
+            self.scale = self.position.zoom * POINT * self.look.monitor
         else:
             self.scale = max(min(width - 2 * self.pad, px(WIDEST)), px(120)) / usual
         self.tops, y, widest = [], self.pad, 0
@@ -182,6 +187,9 @@ class Viewer(tk.Frame):
     def on_wheel(self, steps: float) -> None:
         self._yview("scroll", str(round(steps * self.look.px(100))), "units")
 
+    def on_side_wheel(self, steps: float) -> None:
+        self._xview("scroll", str(round(steps * self.look.px(100))), "units")
+
     def scroll(self, share: float) -> None:
         self._yview("scroll", str(round(share * self.canvas.winfo_height())), "units")
 
@@ -193,20 +201,37 @@ class Viewer(tk.Frame):
         self._make_canvases()
         self.arrange()
 
-    def zoom(self, direction: int) -> None:
-        """One step larger or smaller. 0 fits the pages to the window again."""
-        now = self.scale / POINT / self.look.scale
+    def zoom(self, direction: int, at: tuple[int, int] | None = None) -> None:
+        """One step larger or smaller, 0 fits the pages to the window again.
+
+        The point ``at`` of the canvas stays where it is, or else the middle.
+        """
+        if not self.tops:
+            return
+        now, before = self.percent / 100, self.scale
         if direction > 0:
             self.position.zoom = next((z for z in ZOOMS if z > now * 1.01), ZOOMS[-1])
         elif direction < 0:
             self.position.zoom = next((z for z in reversed(ZOOMS) if z < now * 0.99), ZOOMS[0])
         else:
             self.position.zoom = None
+            self.arrange()
+            return
+        x, y = at or (self.canvas.winfo_width() // 2, self.canvas.winfo_height() // 2)
+        # The point on the page, in units of the PDF
+        whole_x, whole_y = self.canvas.canvasx(x), self.canvas.canvasy(y)
+        number = max(bisect_right(self.tops, whole_y), 1)
+        a = (whole_x - self._left(number)) / before
+        b = (whole_y - self.tops[number - 1] - self.label) / before
         self.arrange()
+        left = self._left(number) + a * self.scale - x
+        top = self.tops[number - 1] + self.label + b * self.scale - y
+        self._xview("moveto", str(max(left, 0) / self.whole))
+        self._yview("moveto", str(max(top, 0) / self.height))
 
     @property
     def percent(self) -> int:
-        return round(100 * self.scale / POINT / self.look.scale) if self.tops else 100
+        return round(100 * self.scale / POINT / self.look.monitor) if self.tops else 100
 
     def select(self, number: int, name: str, reveal: bool = False) -> None:
         self.position.selected = number, name
@@ -248,9 +273,26 @@ class Viewer(tk.Frame):
     def _box(view: BlockView, side: str) -> tuple[float, float, float, float]:
         return view.placed if side == TRANSLATION and view.placed else view.box
 
-    def _press(self, event: tk.Event, side: str) -> None:
+    def _press(self, event: tk.Event) -> None:
         event.widget.focus_set()
-        found = self._find(event, side)
+        self.held = event.x, event.y, self.canvas.canvasx(0), self.canvas.canvasy(0)
+        self.dragged = False
+
+    def _drag(self, event: tk.Event) -> None:
+        """Move the pages with the mouse, like a sheet of paper."""
+        x, y, left, top = self.held
+        far = max(abs(event.x - x), abs(event.y - y)) > self.look.px(4)
+        if far and not self.dragged:
+            self.dragged = True
+            event.widget["cursor"] = "fleur"
+        if self.dragged:
+            self._xview("moveto", str(max(left + x - event.x, 0) / self.whole))
+            self._yview("moveto", str(max(top + y - event.y, 0) / self.height))
+
+    def _release(self, event: tk.Event, side: str | None) -> None:
+        """A press without a movement chooses a block."""
+        event.widget["cursor"] = "hand2" if self.over else ""
+        found = side and not self.dragged and self._find(event, side)
         if found:
             self.on_pick(*found)
 
@@ -306,8 +348,11 @@ class Viewer(tk.Frame):
         canvas.create_text(left, top + self.label / 2, text=f"第 {number} 頁　{title}",
                            font=look.text, fill=look.colours.quiet, anchor="w")  # fmt: skip
         top += self.label
-        canvas.create_rectangle(left - 1, top - 1, left + width + 1, top + height + 1, width=0,
-                                fill=look.colours.line)  # fmt: skip
+        for grow, share in ((3, 0.05), (2, 0.1), (1, 0.2)):  # a soft shadow
+            canvas.create_rectangle(
+                left - grow, top - grow + 1, left + width + grow, top + height + grow + 1, width=0,
+                fill=mix(look.colours.centre, "#000000", share),
+            )  # fmt: skip
         canvas.create_rectangle(left, top, left + width, top + height, width=0, fill="white")
         picture = self._picture(number, side, jobs)
         if picture:

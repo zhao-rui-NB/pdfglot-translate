@@ -11,9 +11,20 @@ from pdfglot.client import is_local
 from pdfglot.model import PdfglotError
 from pdfglot.translate import load_glossary
 
-from .look import Look
+from . import screen
+from .look import BADGE, FOCUS, Look
 from .messages import in_chinese
-from .widgets import Button, Choice, Field, Paragraph, Row, RowList, ScrollArea, Segments
+from .widgets import (
+    Button,
+    Choice,
+    Field,
+    Paragraph,
+    Row,
+    RowList,
+    ScrollArea,
+    Segments,
+    follow_keyboard,
+)
 
 if TYPE_CHECKING:
     from .app import App
@@ -39,6 +50,7 @@ class IconBar(tk.Frame):
         self.pack_propagate(False)
         self.look, self.badge = look, 0
         self.current: str | None = None
+        self.over = self.ring = ""
         self.buttons: dict[str, tk.Canvas] = {}
         for name, title in PANELS.items():
             button = tk.Canvas(
@@ -48,33 +60,45 @@ class IconBar(tk.Frame):
             button.pack(side="bottom" if name == "settings" else "top")
             for event in ("<Button-1>", "<Return>", "<space>"):
                 button.bind(event, lambda e, n=name: pick(n))
-            button.bind("<FocusIn>", lambda e: self.draw())
-            button.bind("<FocusOut>", lambda e: self.draw())
+            button.bind("<Enter>", lambda e, n=name: self._mark(over=n))
+            button.bind("<Leave>", lambda e: self._mark(over=""))
+            follow_keyboard(button, lambda on, n=name: self._mark(ring=n if on else ""))
             Tip(button, look, title)
             self.buttons[name] = button
+
+    def _mark(self, **names: str) -> None:
+        for kind, name in names.items():
+            setattr(self, kind, name)
+        self.draw()
 
     def show(self, current: str | None, badge: int) -> None:
         self.current, self.badge = current, badge
         self.draw()
 
     def draw(self) -> None:
-        c, px = self.look.colours, self.look.px
+        look, c, px = self.look, self.look.colours, self.look.px
+        self.shapes = []  # Tk does not keep them alive
+
+        def put(button: tk.Canvas, x: int, y: int, picture: tk.PhotoImage) -> None:
+            self.shapes.append(picture)
+            button.create_image(x, y, image=picture)
+
         for name, button in self.buttons.items():
             on = name == self.current
             button.delete("all")
-            icon = self.look.icon(name, c.text if on else c.quiet)
-            button.create_image(px(25), px(25), image=icon)
-            if on:
-                button.create_rectangle(0, 0, px(2), px(50), width=0, fill=c.accent)
-            if button.focus_displayof() is button:
-                button.create_rectangle(px(5), px(5), px(45), px(45), outline="#e08a1e")
+            if on or name in (self.over, self.ring):
+                fill, edge = c.hover if on or name == self.over else c.bar, ""
+                if name == self.ring:
+                    edge = FOCUS
+                put(button, px(25), px(25), look.rounded(px(40), px(40), fill, c.bar, edge, 8))
+            put(button, px(25), px(25), look.icon(name, c.link if on else c.quiet, 24))
             if name == "review" and self.badge:
                 text = str(self.badge) if self.badge < 100 else "99+"
-                half = max(px(8), self.look.small.measure(text) // 2 + px(4))
-                x, y = px(44) - half, px(36)
-                button.create_oval(x - half, y - px(8), x + half, y + px(8), width=0,
-                                   fill="#a34a08")  # fmt: skip
-                button.create_text(x, y, text=text, font=self.look.small, fill="white")
+                high = px(17)
+                wide = max(high, look.small.measure(text) + px(9))
+                x, y = px(46) - wide // 2, px(36)
+                put(button, x, y, look.rounded(wide, high, BADGE, c.hover if on else c.bar, "", 9))
+                button.create_text(x, y, text=text, font=look.small, fill="white")
 
 
 class Tip:
@@ -99,10 +123,12 @@ class Tip:
         tk.Label(
             self.window, text=self.text, font=self.look.text, background=c.field,
             foreground=c.text, padx=px(8), pady=px(4), highlightthickness=1,
-            highlightbackground=c.line,
+            highlightbackground=c.field,
         ).pack()  # fmt: skip
         x = self.widget.winfo_rootx() + self.widget.winfo_width() + px(4)
         self.window.geometry(f"+{x}+{self.widget.winfo_rooty() + px(10)}")
+        self.window.update_idletasks()
+        screen.round_corners(self.window)
 
     def _hide(self, event: tk.Event) -> None:
         if self.timer:
@@ -162,7 +188,7 @@ class FilesPanel(Panel):
         if not self.pages.winfo_manager():
             self._add(self.work, 10)
             self.pages.pack(fill="both", expand=True, pady=(self.look.px(10), 0))
-        self.work.configure(text=app.work_label())
+        self.work.say(app.work_label())
         can_work = app.running or bool(app.pages_left())
         self.work.enable(can_work and not app.pausing)
         failed = app.failed_pages()
@@ -282,6 +308,14 @@ class SettingsPanel(Panel):
         self._add(Paragraph(self, look, "外觀"), 10)
         themes = [("system", "跟隨系統"), ("light", "淺色"), ("dark", "深色")]
         self._add(Segments(self, look, themes, preferences.theme, app.set_theme), 4)
+        self._add(Paragraph(self, look, "介面大小"), 16)
+        row = self._add(tk.Frame(self, background=c.side), 4)
+        row.columnconfigure(1, weight=1)
+        for column, (text, step) in enumerate((("−", -1), (f"{preferences.zoom}%", 0), ("+", 1))):
+            button = Button(row, look, text, lambda s=step: app.zoom_all(s))
+            button.grid(row=0, column=column, sticky="ew", padx=px(4) if column == 1 else 0)
+        hint = "也可以按 Ctrl 和 +、−，按 Ctrl 和 0 回到 100%。頁面用 Ctrl 和滾輪放大。"
+        self._add(Paragraph(self, look, hint, c.quiet), 6)
         self._add(Paragraph(self, look, "匯出格式"), 16)
         formats = [("both", "左右對照"), ("translated", "只有譯文")]
         current = "both" if preferences.bilingual else "translated"

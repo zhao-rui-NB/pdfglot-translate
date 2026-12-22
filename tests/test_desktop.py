@@ -117,3 +117,42 @@ def test_broken_file(app, tmp_path):
     app.open(path)
     wait(app, lambda: app.shown)
     assert app.path is None
+
+
+def test_moving_enlarged_pages(app, make_pdf):
+    open_and_translate(app, make_pdf(PAGE, prepare=add_fonts))
+    for _ in range(12):
+        app.zoom(1)
+    app.root.update()
+    viewer = app.viewer
+    canvas = viewer.canvases["original"]
+    before = canvas.canvasx(0), canvas.canvasy(0)
+
+    class At:
+        widget = canvas
+
+        def __init__(self, x, y):
+            self.x, self.y = x, y
+
+    viewer._press(At(200, 200))
+    viewer._drag(At(160, 170))
+    viewer._release(At(160, 170), "original")
+    for canvas in viewer.canvases.values():
+        assert (canvas.canvasx(0), canvas.canvasy(0)) == (before[0] + 40, before[1] + 30)
+    assert app.position.selected is None  # moving is not choosing
+
+
+def test_size_of_the_interface(app, make_pdf):
+    open_and_translate(app, make_pdf(PAGE, prepare=add_fonts))
+    small = app.look.text.metrics("linespace")
+    app.zoom(1)
+    page = app.viewer.percent
+    for _ in range(5):
+        app.zoom_all(1)
+        app.root.update()
+    assert app.preferences.zoom == 150
+    assert app.look.text.metrics("linespace") > 1.3 * small
+    assert app.viewer.percent == page  # the pages have their own size
+    app.zoom_all(0)
+    app.root.update()
+    assert app.look.text.metrics("linespace") == small
