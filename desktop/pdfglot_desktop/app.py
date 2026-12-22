@@ -10,7 +10,7 @@ from math import log
 from multiprocessing.process import BaseProcess
 from pathlib import Path
 from queue import SimpleQueue
-from time import monotonic
+from time import monotonic, sleep
 from tkinter import filedialog, messagebox
 
 from pdfglot.model import PdfglotError
