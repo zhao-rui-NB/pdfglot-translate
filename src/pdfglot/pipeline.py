@@ -270,9 +270,9 @@ def translate(
     """Translate the running text. ``target`` contains only the chosen pages."""
     settings = settings or Settings()
     fonts = Fonts(settings.target.fonts)
-    translator = Translator(settings, fonts.has)
     with open_pdf(source, target) as (plumber, pdf), pikepdf.open(source) as original:
         numbers = parse_pages(pages, len(pdf.pages))
+        translator = Translator(settings, fonts.has)
         found = _recognise(plumber, pdf, numbers, progress, settings.source)
         blocks = [b for result, _ in found for b in result.blocks if not b.keep]
         translator.translate_blocks(
