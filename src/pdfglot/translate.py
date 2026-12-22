@@ -6,10 +6,11 @@ import csv
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterator
+import threading
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from dataclasses import astuple, dataclass, field
+from dataclasses import astuple, dataclass, field, replace
 from pathlib import Path
 from queue import Empty, SimpleQueue
 
@@ -113,6 +114,17 @@ def load_glossary(path: Path) -> dict[str, str]:
     return {row[0]: row[1] for row in rows}
 
 
+Source = tuple[str, str]  # a text and the text after it, which helps with very short ones
+
+
+@dataclass(frozen=True)
+class Answer:
+    source: Source
+    text: str | None
+    problem: str | None = None  # why there is no text
+    answered: bool = True  # False: the server did not answer, so it can be tried again
+
+
 class Translator:
     def __init__(
         self,
@@ -121,6 +133,8 @@ class Translator:
         progress_file: ProgressFile | None = None,
     ):
         self.settings = settings
+        self.target = settings.target
+        self._lock = threading.Lock()
         self.can_draw = can_draw
         self.progress_file = progress_file
         self.client = Client(settings.url, settings.timeout, settings.key, settings.ask_key)
@@ -130,31 +144,45 @@ class Translator:
     def ask(self, prompt: str) -> str:
         return self.client.ask(self.model, prompt)
 
-    def translate(self, source: str, context: str = "") -> tuple[str | None, str | None]:
-        """Return the translation, or None and the reason why there is none."""
+    def _terms_in(self, source: str) -> dict[str, str]:
         plain = TAG.sub("", source)
-        target, chinese = self.settings.target, has_han(plain)
-        if not chinese and all(re.search(r"\d|\w_\w", word) for word in plain.split()):
-            return source, None  # only names such as GPIO24
-        glossary = {
+        return {
             term: wanted
             for term, wanted in self.settings.glossary.items()
             if re.search(term_pattern(term), plain, re.I)
         }
-        names = [part for part in dict.fromkeys(fixed_parts(source)) if part.isalpha()]
-        prompts = make_prompts(source, context, glossary, names, target)
+
+    def _answer(self, prompt: _Prompt, source: str) -> str:
+        answer = tidy(self.ask(prompt.text), source, self.target)
+        return use_local_words(answer, self.settings.glossary.values(), self.target)
+
+    def _problem(self, prompt: _Prompt, source: str, answer: str) -> str | None:
         # Chinese is much shorter than other languages
-        most = len(source) + 4 if chinese or not target.han else 0.8 * len(source) + 2
+        short = self.target.han and not has_han(TAG.sub("", source))
+        most = 0.8 * len(source) + 2 if short else len(source) + 4
+        if prompt.kind == "context" and len(answer) > most:
+            return "譯文混入了下一段的內容"
+        problem = find_problem(source, answer, self.target)
+        if problem is None and not self._drawable(answer):
+            return "字型缺少譯文裡的字"
+        return problem
+
+    def _drawable(self, text: str) -> bool:
+        return self.can_draw(TAG.sub("", text))
+
+    def translate(self, source: str, context: str = "") -> tuple[str | None, str | None]:
+        """Return the translation, or None and the reason why there is none."""
+        plain = TAG.sub("", source)
+        if not has_han(plain) and all(re.search(r"\d|\w_\w", word) for word in plain.split()):
+            return source, None  # only names such as GPIO24
+        glossary = self._terms_in(source)
+        names = [part for part in dict.fromkeys(fixed_parts(source)) if part.isalpha()]
+        prompts = make_prompts(source, context, glossary, names, self.target)
         problem = fallback = None
         while prompts:
             prompt = prompts.pop(0)
-            answer = tidy(self.ask(prompt.text), source, target)
-            answer = use_local_words(answer, self.settings.glossary.values(), target)
-            reason = find_problem(source, answer, target)
-            if prompt.kind == "context" and len(answer) > most:
-                reason = "譯文混入了下一段的內容"
-            if reason is None and not self.can_draw(TAG.sub("", answer)):
-                reason = "字型缺少譯文裡的字"
+            answer = self._answer(prompt, source)
+            reason = self._problem(prompt, source, answer)
             if reason is None:
                 if all(wanted in answer for wanted in glossary.values()):
                     return answer, None
@@ -170,61 +198,90 @@ class Translator:
         """Fill in ``translation`` or ``problem`` of each block. Equal texts are sent once.
 
         Return whether the server answered every request."""
-        sources = list(dict.fromkeys((b.source, b.context) for b in blocks))
-        results: dict[tuple[str, str], tuple[str | None, str | None]] = {}
-        for source in sources:
-            text = self._known(source)
-            if text is not None:
-                results[source] = text, None
-        waiting = [source for source in sources if source not in results]
-        unanswered = in_a_row = 0
-        with closing(self._run(waiting)) as answers:
-            for source, result, error in answers:
-                if error:
-                    unanswered += 1
+        sources = dict.fromkeys((b.source, b.context) for b in blocks)
+        answers: dict[Source, Answer] = {}
+        with closing(self.answers(sources)) as found:
+            for answer in found:
+                if answer:
+                    answers[answer.source] = answer
+                    progress(len(answers), len(sources))
+        for block in blocks:
+            answer = answers[block.source, block.context]
+            block.problem = answer.problem
+            if answer.text is not None:
+                block.translation = split_spans(answer.text, block)
+        return all(answer.answered for answer in answers.values())
+
+    def answers(self, sources: Iterable[Source]) -> Iterator[Answer | None]:
+        """Translate each source, in the order they finish.
+
+        ``sources`` is read bit by bit while the model works. None is yielded now and then
+        while there is nothing new, so that the caller can do something else.
+        """
+        in_a_row = 0
+        with closing(self._run(iter(sources))) as finished:
+            for answer in finished:
+                if answer and not answer.answered:
                     in_a_row += 1
                     if in_a_row >= MOST_FAILURES:
-                        raise PdfglotError(f"stopped after {in_a_row} failed requests: {error}")
-                    result = None, f"模型伺服器沒有成功回答：{error}"
-                else:
+                        raise PdfglotError(
+                            f"stopped after {in_a_row} failed requests: {answer.problem}"
+                        )
+                    answer = replace(answer, problem=f"模型伺服器沒有成功回答：{answer.problem}")
+                elif answer:
                     in_a_row = 0
-                    if self.progress_file and result[0] is not None:
-                        self.progress_file.add(self._key(source), result[0])
-                results[source] = result
-                progress(len(results), len(sources))
-        for block in blocks:
-            text, block.problem = results[block.source, block.context]
-            if text is not None:
-                block.translation = split_spans(text, block)
-        return not unanswered
+                yield answer
 
-    def _run(self, sources: list[tuple[str, str]]) -> Iterator[tuple]:
-        """Yield each source with its result or the failure, in the order they finish."""
+    def choices(self, source: str, context: str = "") -> list[str]:
+        """Different translations of a text that pass the checks, for a person to choose from."""
+        names = [part for part in dict.fromkeys(fixed_parts(source)) if part.isalpha()]
+        found = []
+        for prompt in make_prompts(source, context, self._terms_in(source), names, self.target):
+            answer = self._answer(prompt, source)
+            if not self._problem(prompt, source, answer):
+                found.append(answer)
+        return list(dict.fromkeys(found))
 
-        def attempt(source: tuple[str, str]) -> tuple:
-            try:
-                return source, self.translate(*source), None
-            except RequestFailed as error:
-                return source, None, error
+    def _attempt(self, source: Source) -> Answer:
+        known = self._known(source)
+        if known is not None:
+            return Answer(source, known)
+        try:
+            text, problem = self.translate(*source)
+        except RequestFailed as error:
+            return Answer(source, None, str(error), answered=False)
+        if self.progress_file and text is not None:
+            with self._lock:
+                self.progress_file.add(self._key(source), text)
+        return Answer(source, text, problem)
 
-        left = iter(sources)
+    def _run(self, left: Iterator[Source]) -> Iterator[Answer | None]:
         for source in left:  # one at a time until the key is known to be right
-            yield attempt(source)
+            yield self._attempt(source)
             if self.client.answered:
                 break
         finished: SimpleQueue = SimpleQueue()
         pool = ThreadPoolExecutor(max(1, self.workers))
+        running, more = 0, True
         try:
-            futures = [pool.submit(attempt, source) for source in left]
-            for future in futures:
-                future.add_done_callback(finished.put)
-            for _ in futures:
-                while True:
-                    try:  # without a time limit, Windows does not notice Ctrl+C
-                        future = finished.get(timeout=0.5)
+            while more or running:
+                while more and running < 2 * self.workers:
+                    source = next(left, None)
+                    if source is None:
+                        more = False
                         break
-                    except Empty:
-                        continue
+                    pool.submit(self._attempt, source).add_done_callback(finished.put)
+                    running += 1
+                    if not finished.empty():
+                        break
+                if not running:
+                    continue
+                try:  # without a time limit, Windows does not notice Ctrl+C
+                    future = finished.get(timeout=0.5)
+                except Empty:
+                    yield None
+                    continue
+                running -= 1
                 yield future.result()
         except BaseException:  # Ctrl+C or too many failures: end the waiting requests too
             self.client.stopped.set()
@@ -232,7 +289,7 @@ class Translator:
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
 
-    def _key(self, source: tuple[str, str]) -> str:
+    def _key(self, source: Source) -> str:
         """Changes with everything that has an influence on the translation."""
         settings = self.settings
         parts = [
@@ -248,12 +305,12 @@ class Translator:
         ]
         return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
-    def _known(self, source: tuple[str, str]) -> str | None:
+    def _known(self, source: Source) -> str | None:
         """The translation from an earlier run, if it still passes the checks."""
         text = self.progress_file.texts.get(self._key(source)) if self.progress_file else None
-        if text is None or not self.can_draw(TAG.sub("", text)):
+        if text is None or not self._drawable(text):
             return None
-        return None if find_problem(source[0], text, self.settings.target) else text
+        return None if find_problem(source[0], text, self.target) else text
 
 
 def term_pattern(term: str) -> str:

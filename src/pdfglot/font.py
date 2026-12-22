@@ -51,6 +51,11 @@ class Fonts:
             font.object = pdf.make_indirect(Dictionary(Type=Name.Font))
         return font.object
 
+    def reset(self) -> None:
+        """Forget what was drawn, to use the fonts for another file."""
+        for font in self.fonts.values():
+            font.used, font.object = {}, None
+
     def finish(self, pdf: pikepdf.Pdf) -> None:
         for font in self.fonts.values():
             if font.object is not None:
