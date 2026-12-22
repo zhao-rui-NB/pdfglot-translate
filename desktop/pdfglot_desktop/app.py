@@ -21,7 +21,7 @@ from pdfglot.translate import Settings, load_glossary
 from . import screen
 from .columns import Columns
 from .editor import Editor
-from .look import Look, app_icon
+from .look import Look, app_icons
 from .messages import in_chinese
 from .preferences import Preferences, data_folder
 from .render import Renderer
@@ -63,9 +63,10 @@ class App:
         self.rescaling: str | None = None
         self.sliding: float | None = None  # zoom that the slider asks for
 
+        self.can_drop = False  # files from other windows
         self.root = self._make_root()
         self.root.title("PDFGlot")
-        self.root.iconphoto(True, app_icon(self.root))
+        self.root.iconphoto(True, *app_icons(self.root))
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self.root.report_callback_exception = self._callback_failed
         self.renderer = Renderer()
@@ -99,13 +100,17 @@ class App:
 
     def _make_root(self) -> tk.Tk:
         """Tk sometimes cannot read one of its own files on Windows. The next time it can."""
+        before = tk._default_root
         for _ in range(3 if TkinterDnD else 0):
             try:
                 root = TkinterDnD.Tk()
                 root.drop_target_register(DND_FILES)
                 root.dnd_bind("<<Drop>>", self._dropped)
+                self.can_drop = True
                 return root
             except (tk.TclError, RuntimeError):
+                if tk._default_root is not before:  # half made, it would keep the app running
+                    tk._default_root.destroy()
                 sleep(0.2)
         return tk.Tk()  # files cannot be dropped, but everything else works
 
@@ -412,8 +417,10 @@ class App:
             initialdir=self.tab.path.parent, initialfile=f"{self.tab.path.stem}_{ending}.pdf",
             filetypes=[("PDF 文件", "*.pdf")],
         )  # fmt: skip
-        if not name:
-            return
+        if name:
+            self.export(Path(name))
+
+    def export(self, target: Path) -> None:
         try:
             numbers = self.tab.numbers()
         except PdfglotError as error:
@@ -426,7 +433,7 @@ class App:
             return
         self.tab.message, self.tab.exported = "正在匯出", 0.0
         self._show_status()
-        self.send("export", Path(name), numbers, bilingual)
+        self.send("export", target, numbers, self.preferences.bilingual)
 
     def on_exporting(self, tab: Tab, done: int, total: int) -> None:
         tab.message = f"正在匯出，準備好 {done} / {total} 頁" if done < total else "正在寫入檔案"

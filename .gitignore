@@ -11,3 +11,4 @@ dist/
 output/
 !examples/demo.pdf
 *.pdfglot-progress.jsonl
+packaging/ChineseTraditional.isl

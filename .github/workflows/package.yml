@@ -1,0 +1,83 @@
+# Packs the desktop app for Windows, and tries the packed program and the installer.
+# A tag such as v1.2.3 also makes a draft of a release, which a person must publish.
+name: package
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+    paths: ["packaging/**", ".github/workflows/package.yml", "tests/test_build.py"]
+permissions:
+  contents: read
+env:
+  # The translation of Inno Setup 6.7.1, which is on the build machine
+  LANGUAGE_URL: https://raw.githubusercontent.com/jrsoftware/issrc/is-6_7_1/Files/Languages/Unofficial/ChineseTraditional.isl
+  LANGUAGE_SHA256: ab22b0ebf82969d1c9a7208e0e9f60e5119c0c95b9dacc00eb8e5582c7d3c604
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: pip install -e .[dev] -e ./desktop pyinstaller==6.22.3
+      - name: Read the version
+        run: |
+          $version = python -c "from importlib.metadata import version; print(version('pdfglot-desktop'))"
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "The tag $env:GITHUB_REF_NAME does not fit the version $version"
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+      - run: pyinstaller packaging/pdfglot.spec --noconfirm
+      - name: Try the portable program
+        run: |
+          $env:PDFGLOT_EXE = "$pwd\dist\PDFGlot\PDFGlot.exe"
+          pytest tests/test_build.py
+      - name: Make the installer
+        run: |
+          $file = "packaging\ChineseTraditional.isl"
+          Invoke-WebRequest $env:LANGUAGE_URL -OutFile $file
+          if ((Get-FileHash $file).Hash -ne $env:LANGUAGE_SHA256) { throw "Unexpected language file" }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp /DVersion=$env:VERSION `
+            /DSource=dist\PDFGlot /DOutput=dist packaging\installer.iss
+          if ($LASTEXITCODE) { throw "Inno Setup failed" }
+          Compress-Archive dist\PDFGlot "dist\PDFGlot-$env:VERSION-portable.zip"
+      - name: Install, try and uninstall
+        run: |
+          $place = "$env:LOCALAPPDATA\Programs\PDFGlot"
+          $quiet = "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          $run = Start-Process "dist\PDFGlot-$env:VERSION-setup.exe" ($quiet + "/CURRENTUSER") -Wait -PassThru
+          if ($run.ExitCode) { throw "The installer ended with $($run.ExitCode)" }
+          $env:PDFGLOT_EXE = "$place\PDFGlot.exe"
+          pytest tests/test_build.py
+          if ($LASTEXITCODE) { throw "The installed program failed" }
+          Start-Process "$place\unins000.exe" $quiet -Wait
+          for ($i = 0; (Test-Path $env:PDFGLOT_EXE) -and $i -lt 30; $i++) { Start-Sleep 1 }
+          if (Test-Path $env:PDFGLOT_EXE) { throw "The program is still there" }
+      - uses: actions/upload-artifact@v5
+        with:
+          name: PDFGlot-windows
+          path: |
+            dist/PDFGlot-*-setup.exe
+            dist/PDFGlot-*-portable.zip
+          if-no-files-found: error
+          retention-days: 14
+  release:
+    if: github.ref_type == 'tag'
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: PDFGlot-windows
+      - run: gh release create "$GITHUB_REF_NAME" PDFGlot-* --draft --generate-notes --title "PDFGlot ${GITHUB_REF_NAME#v}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

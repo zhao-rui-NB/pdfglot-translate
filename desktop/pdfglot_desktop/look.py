@@ -6,6 +6,7 @@ import tkinter as tk
 from collections.abc import Callable
 from dataclasses import dataclass
 from math import cos, pi, sin
+from pathlib import Path
 from tkinter import font
 
 from PIL import Image, ImageColor, ImageDraw, ImageTk
@@ -48,6 +49,7 @@ DARK = Colours(
 SELECTED, FAILED, KEPT, CHANGED, TRANSLATED = "#c26a08", "#b45309", "#616975", "#7434b8", "#1766c2"
 FOCUS, BADGE = "#e08a1e", "#a34a08"
 FAMILY = "Microsoft JhengHei UI"
+ICON = Path(__file__).with_name("pdfglot.ico")
 RADIUS = 6  # of all controls
 KEPT_PICTURES = 500
 SIGN, SIGN_STEPS = 18, 24  # size of the sign for the state of a page, steps of its movement
@@ -160,14 +162,14 @@ def draw_sign(name: str, share: float, pixels: int) -> Image.Image:
     return image.resize((pixels, pixels), Image.Resampling.LANCZOS)
 
 
-def app_icon(root: tk.Misc) -> ImageTk.PhotoImage:
-    mask = Image.new("L", (256, 256))
-    ImageDraw.Draw(mask).rounded_rectangle((8, 8, 247, 247), 48, fill=255)
-    picture = Image.new("RGBA", (256, 256), LIGHT.accent)
-    picture.putalpha(mask)
-    signs = draw_icon("translation", 190, 2)
-    picture.paste("white", (33, 33), signs)
-    return ImageTk.PhotoImage(picture.resize((64, 64), Image.Resampling.LANCZOS), master=root)
+def app_icons(root: tk.Misc) -> list[ImageTk.PhotoImage]:
+    """All sizes, because the small ones are drawn differently."""
+    icons = []
+    with Image.open(ICON) as file:
+        for size in sorted(file.info["sizes"]):
+            file.size = size
+            icons.append(ImageTk.PhotoImage(file.convert("RGBA"), master=root))
+    return icons
 
 
 class Look:

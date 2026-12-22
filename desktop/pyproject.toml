@@ -15,3 +15,6 @@ pdfglot-desktop = "pdfglot_desktop.__main__:main"
 
 [tool.setuptools]
 packages = ["pdfglot_desktop"]
+
+[tool.setuptools.package-data]
+pdfglot_desktop = ["*.ico"]
