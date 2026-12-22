@@ -219,13 +219,12 @@ class App:
 
     def settings(self) -> Settings:
         preferences = self.preferences
-        source, target = preferences.direction.split(">")
         glossary = {}
         if preferences.glossary:
             glossary = load_glossary(Path(preferences.glossary))
         return settings_for(
-            source, target, url=preferences.url, model=preferences.model or None,
-            key=self.key or None, glossary=glossary,
+            preferences.source, preferences.target, url=preferences.url,
+            model=preferences.model or None, key=self.key or None, glossary=glossary,
         )  # fmt: skip
 
     def open(self, path: Path) -> None:
@@ -478,13 +477,28 @@ class App:
         self.key = key.strip()
         self.check_server()
 
-    def set_direction(self, direction: str) -> None:
-        if direction != self.preferences.direction:
-            self._setting("direction", direction)
-            if self.path:
-                self.open(self.path)  # each direction has its own saved work
-            else:
-                self._build_panel()
+    def set_source(self, source: str) -> None:
+        now = self.preferences
+        self._set_languages(source, now.source if source == now.target else now.target)
+
+    def set_target(self, target: str) -> None:
+        now = self.preferences
+        self._set_languages(now.target if target == now.source else now.source, target)
+
+    def swap_languages(self) -> None:
+        self._set_languages(self.preferences.target, self.preferences.source)
+
+    def _set_languages(self, source: str, target: str) -> None:
+        if (source, target) == (self.preferences.source, self.preferences.target):
+            return
+        self.preferences.source = source
+        self._setting("target", target)
+        if self.path:
+            page, page_range = self.position.page, self.page_range
+            self.open(self.path)  # each pair of languages has its own saved work
+            self.position.page, self.page_range = page, page_range
+        self._build_panel()
+        self._refresh()
 
     def set_pages(self, pages: str) -> None:
         try:
@@ -631,7 +645,7 @@ class App:
         if not self.path:
             Button(box, look, "選擇檔案", self.ask_file, primary=True).pack(pady=look.px(18))
             options["foreground"] = c.quiet
-            hint = "在左側的「翻譯設定」選頁數、模型和翻譯方向"
+            hint = "在左側的「翻譯設定」選語言、頁數和模型"
             tk.Label(box, text=hint, font=look.text, **options).pack()
 
     def _build_document(self) -> None:

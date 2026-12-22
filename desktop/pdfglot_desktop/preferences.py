@@ -28,7 +28,8 @@ class Preferences:
     right: int = 290
     url: str = Settings.url
     model: str = ""  # empty: the only one that is loaded
-    direction: str = "en>zh-TW"
+    source: str = "en"  # languages, see pdfglot.languages
+    target: str = "zh-TW"
     glossary: str = ""
     recent: list[str] = field(default_factory=list)
     width: int = 1360  # of the window, at a scale of 100 %

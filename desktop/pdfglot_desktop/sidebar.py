@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pdfglot.client import is_local
+from pdfglot.languages import TESTED
 from pdfglot.model import PdfglotError
 from pdfglot.translate import load_glossary
 
@@ -36,11 +37,7 @@ PANELS = {
     "translation": "翻譯設定",
     "settings": "設定",
 }
-DIRECTIONS = [
-    ("en>zh-TW", "英文翻繁體中文"),
-    ("zh-CN>zh-TW", "簡體中文翻繁體中文"),
-    ("en>zh-CN", "英文翻簡體中文（沒有仔細測試）"),
-]
+LANGUAGE_NAMES = {"en": "英文", "zh-TW": "繁體中文（台灣）", "zh-CN": "簡體中文"}
 
 
 class IconBar(tk.Frame):
@@ -231,6 +228,19 @@ class TranslationPanel(Panel):
         app, look, preferences = self.app, self.look, self.app.preferences
         inside, c = self.inside, look.colours
 
+        languages = list(LANGUAGE_NAMES.items())
+        self._label("原文語言")
+        self._add(Choice(inside, look, languages, preferences.source, app.set_source), 4)
+        row = self._add(tk.Frame(inside, background=c.side), 8)
+        Paragraph(row, look, "翻譯成").pack(side="left", anchor="s")
+        swap = Button(row, look, "對調", app.swap_languages, quiet=True, colour=c.link, height=28)
+        swap.pack(side="right")
+        self._add(Choice(inside, look, languages, preferences.target, app.set_target), 4)
+        if (preferences.source, preferences.target) not in TESTED:
+            hint = "這個組合可以翻，但還沒有仔細測試過。"
+            self._add(Paragraph(inside, look, hint, c.warn), 6)
+        self._label("要翻哪幾頁（空白是全部，例如 8-10,21）")
+        self._add(Field(inside, look, app.page_range, app.set_pages), 4)
         self._label("模型伺服器")
         self._add(Field(inside, look, preferences.url, app.set_url), 4)
         self._label("模型")
@@ -243,10 +253,6 @@ class TranslationPanel(Panel):
             self._add(Field(inside, look, preferences.model, app.set_model), 4)
         self._label("API 金鑰（LM Studio 不用填）")
         self._add(Field(inside, look, app.key, app.set_key, show="•"), 4)
-        self._label("翻譯方向")
-        self._add(Choice(inside, look, DIRECTIONS, preferences.direction, app.set_direction), 4)
-        self._label("要翻哪幾頁（空白是全部，例如 8-10,21）")
-        self._add(Field(inside, look, app.page_range, app.set_pages), 4)
         if is_local(preferences.url):
             hint = "模型在這台電腦上，文件內容不會傳到網路上。"
         else:

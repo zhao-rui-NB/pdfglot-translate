@@ -213,3 +213,27 @@ def test_signs_move_only_when_they_change(app):
     wait(app, lambda: not pages.timer, 5)
     assert not pages.changed
     pages.destroy()
+
+
+def test_choosing_languages(app, make_pdf):
+    open_and_translate(app, make_pdf(*[PAGE] * 12, prepare=add_fonts))
+    app.toggle_panel("translation")
+    app.set_pages("2")
+    app.go_to(3)
+    app.root.update()
+    assert app.position.page == 3
+
+    def pair():
+        return app.preferences.source, app.preferences.target
+
+    app.set_target("zh-CN")
+    assert pair() == ("en", "zh-CN")
+    wait(app, lambda: app.frames)
+    assert (app.position.page, app.page_range, app.finished) == (3, "2", set())
+    app.set_target("en")  # the same on both sides makes no sense, so they change places
+    assert pair() == ("zh-CN", "en")
+    app.set_source("zh-TW")
+    assert pair() == ("zh-TW", "en")
+    app.swap_languages()
+    assert pair() == ("en", "zh-TW")
+    wait(app, lambda: app.finished)  # the earlier work is still there
