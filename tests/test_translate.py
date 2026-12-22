@@ -10,12 +10,13 @@ import pikepdf
 import pytest
 from pikepdf import Array, Dictionary, Name, String
 
+from pdfglot.answers import find_problem, tidy, use_local_words
 from pdfglot.cli import main
 from pdfglot.languages import LANGUAGES
 from pdfglot.model import PdfglotError
 from pdfglot.pipeline import inspect, translate
 from pdfglot.reader import BOLD_FONT
-from pdfglot.translate import Settings, find_problem, load_glossary, tidy, use_local_words
+from pdfglot.translate import Settings, load_glossary
 
 PAGE = """
 0.9 g 40 60 200 24 re f 0 g

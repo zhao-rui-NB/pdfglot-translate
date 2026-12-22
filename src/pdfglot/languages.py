@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 HAN = r"\u3400-\u9fff\uf900-\ufaff"
@@ -52,3 +53,12 @@ LANGUAGES = {
 
 # Pairs that were tried on real documents
 TESTED = {("en", "zh-TW"), ("zh-CN", "zh-TW")}
+
+
+def has_han(text: str) -> bool:
+    """Whether there are Chinese letters in the text."""
+    return bool(re.search(f"[{HAN}]", text))
+
+
+def is_han(text: str) -> bool:
+    return bool(re.fullmatch(rf"[{HAN}，。、；：？！（）「」《》]", text))

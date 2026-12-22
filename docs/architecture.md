@@ -6,11 +6,15 @@ and draws new text on top. Everything else keeps its original instructions.
 | Module | Work |
 | --- | --- |
 | `model.py` | Data shared by the steps |
+| `geometry.py` | Boxes on the page and the matrices of the PDF format |
 | `reader.py` | Text, position, font and colour of every glyph, and the instruction that draws it |
+| `lines.py` | Puts glyphs together to lines; tells how a line starts and ends |
 | `analyze.py` | Paragraphs, headings and lists; finds sentences in table cells; marks code and figure text |
+| `markup.py` | Text of a block as the model gets it, with tags instead of styles |
 | `client.py` | Requests to the model server: key, retries, options a model does not accept |
 | `progress.py` | File with finished translations, to continue after a stop |
-| `translate.py` | Prompts, glossary, checks of tags, names and values |
+| `translate.py` | Prompts, glossary, and which answer is used |
+| `answers.py` | Cleans up answers; checks tags, names and values |
 | `languages.py` | Languages with their fonts and wording, and which pairs were tested |
 | `layout.py` | Line breaking and font size for Chinese text |
 | `font.py` | Embeds the used part of Noto Sans TC or SC with fontTools |

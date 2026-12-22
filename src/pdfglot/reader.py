@@ -15,33 +15,21 @@ from typing import Any
 
 import pikepdf
 
-from .model import Box, Glyph, Link, Matrix, PageContent, Paint, Shape, Source, UnsupportedPage
+from .geometry import IDENTITY, bounds, multiply, to_display, upright_view
+from .model import Glyph, Link, Matrix, PageContent, Paint, Shape, Source, UnsupportedPage
 
-IDENTITY: Matrix = (1, 0, 0, 1, 0, 0)
 SHOW_TEXT = {"Tj", "TJ", "'", '"'}
 SETS_POSITION = {"BT", "Tm", "Td", "TD", "T*", "'", '"'}
 MAX_FORM_DEPTH = 12
 PATH_POINTS = {"m": 1, "l": 1, "c": 3, "v": 2, "y": 2}
 FILLS = {"f", "F", "f*", "B", "B*", "b", "b*"}
 STROKES = {"S", "s"}
+FILL_COLOURS = {"g", "rg", "k", "cs", "sc", "scn"}
+STROKE_COLOURS = {"G", "RG", "K", "CS", "SC", "SCN"}
 # "bx" and "medi" are used by LaTeX fonts such as CMBX10 and NimbusRomNo9L-Medi
 BOLD_FONT = re.compile(r"bold|black|heavy|demi|(?:cm|sf|ec)bx|medi(?:ital)?$", re.I)
 MONO_FONT = re.compile(r"mono|courier|consol|menlo|typewriter|cmtt|inconsolata", re.I)
 POSITION_TOLERANCE = 0.5  # points
-
-
-def multiply(m: Matrix, n: Matrix) -> Matrix:
-    """Apply ``m`` first, then ``n``."""
-    a, b, c, d, e, f = m
-    g, h, i, j, k, n5 = n
-    return (
-        a * g + b * i,
-        a * h + b * j,
-        c * g + d * i,
-        c * h + d * j,
-        e * g + f * i + k,
-        e * h + f * j + n5,
-    )
 
 
 @dataclass
@@ -74,6 +62,28 @@ SYMBOL = dict(
     0xAC: "←", 0xAE: "→", 0xD2: "®", 0xD3: "©", 0xD4: "™", 0xD5: "∏", 0xD6: "√",
     0xD7: "⋅", 0xE5: "∑", 0xF2: "∫",
 }  # fmt: skip
+
+
+def _set_fill(state: _State, op: str, args: Any, resources: Any) -> None:
+    select, space, pattern = (), None, False
+    if op == "cs":
+        space = resources.get("/ColorSpace", {}).get(str(args[0]))
+    elif op in ("sc", "scn"):  # a colour in the space chosen before
+        select = tuple(f for f in state.paint.fill if f[0] == "cs")
+        space = state.paint.color_space
+        pattern = any(isinstance(a, pikepdf.Name) for a in args)
+    fill = (*select, (op, tuple(args)))
+    state.paint = replace(state.paint, fill=fill, color_space=space, pattern=pattern)
+
+
+def _set_stroke(state: _State, op: str, args: Any, resources: Any) -> None:
+    select, space = (), None
+    if op == "CS":
+        space = resources.get("/ColorSpace", {}).get(str(args[0]))
+    elif op in ("SC", "SCN"):
+        select = tuple(f for f in state.stroke if f[0] == "CS")
+        space = state.stroke_space
+    state.stroke, state.stroke_space = (*select, (op, tuple(args))), space
 
 
 def symbol_text(font: Any, code: bytes) -> str | None:
@@ -196,27 +206,10 @@ class _Walker:
                 state.rise = float(args[0])
             elif op == "Tr":
                 state.paint = replace(state.paint, render_mode=int(args[0]))
-            elif op in ("g", "rg", "k"):
-                fill = ((op, tuple(args)),)
-                state.paint = replace(state.paint, fill=fill, color_space=None, pattern=False)
-            elif op == "cs":
-                spaces = resources.get("/ColorSpace", {})
-                fill = ((op, tuple(args)),)
-                space = spaces.get(str(args[0]))
-                state.paint = replace(state.paint, fill=fill, color_space=space, pattern=False)
-            elif op in ("sc", "scn"):
-                pattern = any(isinstance(a, pikepdf.Name) for a in args)
-                select = tuple(f for f in state.paint.fill if f[0] == "cs")
-                fill = (*select, (op, tuple(args)))
-                state.paint = replace(state.paint, fill=fill, pattern=pattern)
-            elif op in ("G", "RG", "K"):
-                state.stroke, state.stroke_space = ((op, tuple(args)),), None
-            elif op == "CS":
-                state.stroke = ((op, tuple(args)),)
-                state.stroke_space = resources.get("/ColorSpace", {}).get(str(args[0]))
-            elif op in ("SC", "SCN"):
-                select = tuple(f for f in state.stroke if f[0] == "CS")
-                state.stroke = (*select, (op, tuple(args)))
+            elif op in FILL_COLOURS:
+                _set_fill(state, op, args, resources)
+            elif op in STROKE_COLOURS:
+                _set_stroke(state, op, args, resources)
             elif op == "w":
                 state.line_width = float(args[0])
             elif op == "gs":
@@ -326,17 +319,6 @@ class _Walker:
         return dx, dy
 
 
-def to_display(x: float, y: float, m: Matrix, view: Matrix, height: float) -> tuple[float, float]:
-    """Where a point ends up on the displayed page, origin at the top left."""
-    x, y = multiply((1, 0, 0, 1, x, y), multiply(m, view))[4:]
-    return x, height - y
-
-
-def bounds(points: list[tuple[float, float]]) -> Box:
-    xs, ys = [p[0] for p in points], [p[1] for p in points]
-    return min(xs), min(ys), max(xs), max(ys)
-
-
 def _links(page: pikepdf.Page, view: Matrix, height: float) -> list[Link]:
     links = []
     for annotation in page.obj.get("/Annots", []):
@@ -352,20 +334,10 @@ def _matrix(values: Any) -> Matrix:
     return (a, b, c, d, e, f)
 
 
-def _view(page: pikepdf.Page, rotation: int) -> Matrix:
-    x0, y0, x1, y1 = (float(v) for v in page.mediabox)
-    return {
-        0: (1, 0, 0, 1, -x0, -y0),
-        90: (0, -1, 1, 0, -y0, x1),
-        180: (-1, 0, 0, -1, x1, y1),
-        270: (0, 1, -1, 0, y1, -x0),
-    }[rotation % 360]
-
-
 def read_page(plumber_page: Any, page: pikepdf.Page) -> PageContent:
     """Read one page. Raises UnsupportedPage if it cannot be edited safely."""
     chars = plumber_page.chars
-    view = _view(page, plumber_page.rotation)
+    view = upright_view(page.mediabox, plumber_page.rotation)
     height = float(plumber_page.height)
     walker = _Walker(chars, view, height)
     try:

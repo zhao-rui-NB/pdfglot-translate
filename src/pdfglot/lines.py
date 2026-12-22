@@ -1,0 +1,234 @@
+"""Put the glyphs of a page together to lines, and tell how a line starts and ends."""
+
+from __future__ import annotations
+
+import re
+import statistics
+from collections import Counter
+from dataclasses import replace
+from itertools import pairwise
+
+from .geometry import centre_in, union
+from .languages import is_han
+from .model import Box, Glyph, Line
+
+PRIVATE = r"\uf000-\uf0ff"  # signs of fonts such as Wingdings, which have no meaning as text
+BULLETS = rf"\-•◦▪‣●○■–∙·①-⑳❶-❿◆◇★✧{PRIVATE}"
+MARKER = re.compile(
+    rf"(\(?(?:\d{{1,2}}|[a-zA-Z]|[ivx]{{1,4}})[.)]|[{BULLETS}])(?=\s|$)|\*{{1,3}}(?=[^\s*])"
+)
+HEADING_NUMBER = re.compile(r"(?:(?:\d+|[A-Z])(?:\.\d+)+\.?|\d+\.)(?=\s)")
+# Small words that sentences need but names, values and most table entries do not have
+SENTENCE = re.compile(
+    r"\b(?:a|an|the|this|these|that|which|it|is|are|was|be|been|has|have|can|may|must|will|"
+    r"should|does|not|of|to|in|on|at|by|for|from|with|and|or|if|when|while|then|than|as)\b",
+    re.I,
+)
+GUTTER = 0.8  # smallest gap between text columns, as a multiple of the font size
+
+
+def ink_of(line: Line) -> list[Glyph]:
+    return [g for g in line.glyphs if g.text.strip()]
+
+
+def all_bold(line: Line) -> bool:
+    """Whether the line looks like a heading. Code words in a heading are not bold."""
+    glyphs = [g for g in ink_of(line) if not g.mono]
+    return bool(glyphs) and all(g.bold for g in glyphs)
+
+
+def mono_share(lines: list[Line]) -> float:
+    ink = [g for line in lines for g in line.glyphs if g.text.strip()]
+    return sum(g.mono for g in ink) / len(ink)
+
+
+def is_symbol(line: Line) -> bool:
+    """One word with letters of different sizes, such as I with a small "ref"."""
+    sizes = [g.size for g in ink_of(line)]
+    return " " not in line.text.strip() and max(sizes) > 1.15 * min(sizes)
+
+
+def within(line: Line, box: Box) -> bool:
+    """Whether a box is really behind the whole line."""
+    return centre_in(line.box, box) and box[0] - 2 <= line.box[0] and line.box[2] <= box[2] + 2
+
+
+def make_line(glyphs: list[Glyph]) -> Line:
+    ink = [g for g in glyphs if g.text.strip()]
+    pieces: list[tuple[str, Glyph | None]] = []
+    last = None
+    for glyph in glyphs:
+        if not glyph.text.strip():
+            if pieces and pieces[-1][0] != " ":
+                pieces.append((" ", glyph))
+            continue
+        if last and pieces[-1][0] != " ":
+            gap = glyph.bbox[0] - last.bbox[2]
+            limit = 0.4 if glyph.mono and last.mono else 0.17
+            chinese = is_han(glyph.text) and is_han(last.text)
+            if gap > limit * min(glyph.size, last.size) and not chinese:
+                pieces.append((" ", None))
+        pieces.append((glyph.text, glyph))
+        last = glyph
+    while pieces[-1][0] == " ":
+        pieces.pop()
+    words = [g for g in ink if not g.mono] or ink  # code is often set a little smaller
+    return Line(
+        glyphs=glyphs,
+        box=union(g.bbox for g in ink),
+        baseline=statistics.median(g.origin[1] for g in ink),
+        size=Counter(round(g.size, 1) for g in words).most_common(1)[0][0],
+        pieces=pieces,
+    )
+
+
+def make_lines(glyphs: list[Glyph]) -> list[Line]:
+    """Group glyphs by baseline and split at wide gaps such as columns."""
+    rows: list[tuple[float, float, list[Glyph]]] = []
+    for glyph in sorted(glyphs, key=lambda g: (g.origin[1], g.bbox[0])):
+        for y, size, row in rows[-6:]:
+            shift = abs(y - glyph.origin[1])
+            small = glyph.size < 0.85 * size and shift < 0.55 * size  # sub- or superscript
+            if shift <= 0.12 * max(size, glyph.size) or (small and glyph.text.strip()):
+                row.append(glyph)
+                break
+        else:
+            rows.append((glyph.origin[1], glyph.size, [glyph]))
+
+    gutters = find_gutters([row for _, _, row in rows])
+    lines = []
+    for _, _, row in rows:
+        parts: list[list[Glyph]] = [[]]
+        last = None
+        for glyph in sorted(row, key=lambda g: g.bbox[0]):
+            if glyph.text.strip():
+                if last:
+                    wide = 1.8 * max(glyph.size, last.size)
+                    if glyph.mono and last.mono:
+                        wide *= 6
+                    gap = glyph.bbox[0] - last.bbox[2]
+                    between = any(last.bbox[2] <= x <= glyph.bbox[0] for x in gutters)
+                    if gap > wide or (between and gap > GUTTER * glyph.size):
+                        text = "".join(g.text for g in parts[-1]).strip()
+                        if not (MARKER.fullmatch(text) and gap < 5 * glyph.size):
+                            parts.append([])
+                last = glyph
+            parts[-1].append(glyph)
+        lines += [make_line(p) for p in parts if any(g.text.strip() for g in p)]
+    return sorted(lines, key=lambda line: (line.baseline, line.box[0]))
+
+
+def find_gutters(rows: list[list[Glyph]]) -> list[float]:
+    """Positions of narrow gaps between text columns, as in two-column papers.
+
+    A gap between words can be as wide as a gutter, but not at the same place in most rows.
+    """
+    gaps: list[tuple[int, float, float]] = []
+    extents = {}
+    for number, row in enumerate(rows):
+        ink = sorted((g for g in row if g.text.strip()), key=lambda g: g.bbox[0])
+        if not ink:
+            continue
+        left, right = ink[0].bbox[0], max(g.bbox[2] for g in ink)
+        extents[number] = left, right
+        for a, b in pairwise(ink):
+            size = max(a.size, b.size)
+            # Text on both sides must be wide, unlike list markers and line numbers
+            if b.bbox[0] - a.bbox[2] > GUTTER * size and not (a.mono and b.mono):
+                if a.bbox[2] - left > 8 * size and right - b.bbox[0] > 8 * size:
+                    gaps.append((number, a.bbox[2], b.bbox[0]))
+    found = []
+    while gaps:
+        x = max(
+            ((a + b) / 2 for _, a, b in gaps), key=lambda x: sum(a <= x <= b for _, a, b in gaps)
+        )
+        open_rows = {n for n, a, b in gaps if a <= x <= b}
+        crossing = sum(
+            n not in open_rows and extents[n][0] < x < extents[n][1]
+            for n in range(min(open_rows), max(open_rows) + 1)
+            if n in extents
+        )
+        if len(open_rows) < 8:
+            break
+        if len(open_rows) >= 3 * crossing:
+            found.append(x)
+        gaps = [g for g in gaps if not g[1] <= x <= g[2]]
+    return found
+
+
+def drawn_bullets(glyphs: list[Glyph]) -> list[Glyph]:
+    """Old programs draw a list marker as a full stop, much larger than the text after it."""
+    result = []
+    for glyph in glyphs:
+        if glyph.text == ".":
+            x, y = glyph.origin
+            row = [
+                g.size
+                for g in glyphs
+                if g.text.strip()
+                and 0 < g.bbox[0] - x < 1.5 * glyph.size
+                and abs(g.origin[1] - y) < 0.12 * glyph.size
+            ]
+            if row and 2 * max(row) < glyph.size:
+                box = glyph.bbox[0], y - 0.15 * glyph.size, glyph.bbox[2], y
+                glyph = replace(glyph, text="•", bbox=box)
+        result.append(glyph)
+    return result
+
+
+def marker_length(text: str, bold: bool) -> int:
+    match = MARKER.match(text) or (HEADING_NUMBER.match(text) if bold else None)
+    return match.end() if match else 0
+
+
+def starts_item(line: Line) -> bool:
+    return marker_length(line.text, all_bold(line)) > 0
+
+
+def label_ends(line: Line) -> list[float]:
+    """Where text starts after a list marker or a label with a colon, at the start of a line."""
+    found = []
+    seen = ""
+    for text, glyph in line.pieces:
+        if len(seen.split()) > 4:
+            break
+        after = re.search(r"(?:^|\s)\S*(?::|\d[.)])\s$", seen)
+        if glyph and text.strip() and after:
+            found.append(glyph.bbox[0])
+        seen += text
+    return found
+
+
+def content_start(line: Line) -> float:
+    skip = marker_length(line.text, True)
+    for text, glyph in line.pieces:
+        if skip <= 0 and glyph and text.strip():
+            return glyph.bbox[0]
+        skip -= len(text)
+    return line.box[0]
+
+
+def runs_on(last: Line, line: Line) -> bool:
+    """Whether a sentence clearly goes on in the next line."""
+    word = last.text.split()[-1]
+    open_end = word[-1] in ",-\u2010\u00ad" or SENTENCE.fullmatch(word)
+    return bool(open_end or (line.text[0].islower() and word[-1] not in ".:;!?"))
+
+
+def is_new_line(last: Line, line: Line, longest: float, limit: float) -> bool:
+    """Whether the author started a new line although the first word had space before."""
+    ink = ink_of(line)
+    end = ink[0].bbox[2]
+    for text, glyph in line.pieces:
+        if not text.strip():
+            break
+        if glyph:
+            end = glyph.bbox[2]
+            if is_han(text):  # Chinese can break after any letter
+                break
+    needed = last.box[2] + end - ink[0].bbox[0] + 0.5 * line.size
+    if needed + 2 * line.size < longest:
+        return True
+    # The space may end before the cell does, so look at the text as well
+    ended = re.search(r"[.:;!?。：；！？]$", last.text) and not line.text[0].islower()
+    return needed < limit and bool(ended or re.match(r"\w+ ?[=:] ", line.text))

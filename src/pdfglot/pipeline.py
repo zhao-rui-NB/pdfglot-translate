@@ -16,11 +16,13 @@ import pypdfium2 as pdfium
 from pikepdf import Array, Dictionary, Name
 from PIL import ImageChops
 
-from .analyze import analyze, in_margin, normalise, rounded, words_of
+from .analyze import analyze, in_margin, normalise
 from .check import SCALE, changed_outside, compare_pages, is_drawn, render
 from .font import Fonts
+from .geometry import rounded
 from .languages import LANGUAGES, Language
 from .layout import Placed, TextItem, place
+from .markup import words_of
 from .model import (
     Block,
     Box,
@@ -203,11 +205,12 @@ def _recognise(
 
 
 def _plain(red: float, green: float, blue: float) -> Paint:
-    fill = ("rg", (red, green, blue)), ("RG", (red, green, blue))
-    return Paint(fill=fill)
+    return Paint(fill=(("rg", (red, green, blue)), ("RG", (red, green, blue))))
 
 
 GREEN, RED, ORANGE = _plain(0.1, 0.55, 0.2), _plain(0.8, 0.15, 0.15), _plain(0.9, 0.5, 0)
+WHITE = Paint(fill=(("g", (1,)),))
+MARKS = {"item": "翻譯：清單", "heading": "翻譯：標題", "cell": "翻譯：表格"}
 
 
 def inspect(
@@ -241,18 +244,12 @@ def _mark(canvas: Canvas, block: Block, fonts: Fonts) -> None:
     if block.keep:
         label, paint = f"不翻：{block.keep}", RED
     else:
-        label, paint = (
-            {"item": "翻譯：清單", "heading": "翻譯：標題", "cell": "翻譯：表格"}.get(
-                block.kind, "翻譯"
-            ),
-            GREEN,
-        )
+        label, paint = MARKS.get(block.kind, "翻譯"), GREEN
     canvas.box(grow(block.box, 1.5), paint, line=0.7)
     width = sum(fonts.width(c, False) for c in label) * 5
     x = min(block.box[2] + 3, canvas.content.width - width - 3)
     canvas.box((x - 1, block.box[1] - 1, x + width + 1, block.box[1] + 5.5), paint)
-    white = Paint(fill=(("g", (1,)),))
-    canvas.text(TextItem(label, x, block.box[1] + 4, 5, False, white), fonts)
+    canvas.text(TextItem(label, x, block.box[1] + 4, 5, False, WHITE), fonts)
     for span in block.spans.values():
         if span.protected:
             for glyph in span.glyphs:
@@ -286,11 +283,10 @@ def translate(
 
         links = {}
         for result, content in found:
-            if content is None:
-                continue
             page = pdf.pages[result.number - 1]
             links[result.number] = [Dictionary(a) for a in page.obj.get("/Annots", [])]
-            _write_page(pdf, page, content, result, fonts)
+            if content is not None:
+                _write_page(pdf, page, content, result, fonts)
         fonts.finish(pdf)
 
         # Check before the pages are put side by side
@@ -298,27 +294,27 @@ def translate(
         pdf.save(single)
         for result, content in found:
             if content is not None:
-                result.damaged = changed_outside(
-                    source,
-                    single.getvalue(),
-                    result.number - 1,
-                    [b.box for b, _ in result.placed] + [p.box for _, p in result.placed],
-                    plumber.pages[result.number - 1].cropbox[:2],
-                )
+                corner = plumber.pages[result.number - 1].cropbox[:2]
+                result.damaged = _is_damaged(source, single.getvalue(), result, corner)
         if len(numbers) < len(pdf.pages):
             kept = {pdf.pages[n - 1].obj.objgen for n in numbers}
             for result, _ in found:
                 annotations = pdf.pages[result.number - 1].obj.get("/Annots", [])
                 result.lost_links = sum(_leads_away(a, kept) for a in annotations)
         if bilingual:
-            for number in numbers:
-                page = pdf.pages[number - 1]
-                before = links.get(number, list(page.obj.get("/Annots", [])))
-                make_bilingual(page, original.pages[number - 1], before, pdf)
+            for number, before in links.items():
+                make_bilingual(pdf.pages[number - 1], original.pages[number - 1], before, pdf)
         _save(pdf, target, numbers)
         if complete:
             progress_file.delete()
     return [result for result, _ in found]
+
+
+def _is_damaged(
+    source: Path, after: bytes, result: PageResult, corner: tuple[float, float]
+) -> bool:
+    boxes = [b.box for b, _ in result.placed] + [p.box for _, p in result.placed]
+    return changed_outside(source, after, result.number - 1, boxes, corner)
 
 
 def _write_page(

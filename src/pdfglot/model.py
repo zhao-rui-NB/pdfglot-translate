@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import StrEnum
 from math import hypot
 from typing import Any
 
@@ -138,13 +139,30 @@ class Span:
     boxes: list[Shape] = field(default_factory=list)
 
 
+class Keep(StrEnum):
+    """Why a block stays as it is, as shown in the report."""
+
+    PROGRAM = "程式碼或終端輸出"
+    TABLE = "表格"
+    COLUMNS = "可能是表格，無法確定欄位"
+    FIGURE = "圖片或圖中文字"
+    MARGIN = "頁首或頁尾"
+    CONTENTS = "目錄"
+    FORMULA = "公式"
+    MARKER = "只有編號或符號"
+    CODE = "只有編號、代號或符號"
+    LANGUAGE = "不是原文的語言"
+    UNREADABLE = "有無法辨識的字元"
+    TURNED = "旋轉的文字"
+
+
 @dataclass(eq=False)
 class Block:
     kind: str
     box: Box
     lines: list[Line]
     # Why the block stays as it is, or None if it will be translated
-    keep: str | None = None
+    keep: Keep | None = None
     # Everything below is only set for blocks to translate
     glyphs: list[Glyph] = field(default_factory=list)
     source: str = ""  # text for the model, with <b1>…</b1> and <x1/> for the spans

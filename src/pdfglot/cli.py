@@ -11,7 +11,7 @@ from pathlib import Path
 from . import __version__
 from .client import KEY_VARIABLE, check_key, is_exposed
 from .languages import LANGUAGES, TESTED
-from .model import PdfglotError
+from .model import Keep, PdfglotError
 from .pipeline import PageResult, inspect, roundtrip, translate
 from .progress import progress_path
 from .report import make_report
@@ -24,25 +24,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
-
-    def add(name: str, run, suffix: str, text: str) -> argparse.ArgumentParser:
+    for name, text, suffix, run, options in COMMANDS:
         command = commands.add_parser(name, help=text, description=text)
-        command.add_argument("input", type=Path)
-        command.add_argument("-o", "--output", type=Path, help=f"default: <input>{suffix}")
-        command.add_argument("--pages", help="for example 8-10,21 (default: all pages)")
         command.set_defaults(run=run, suffix=suffix)
-        return command
+        add_file_options(command, suffix)
+        for add_options in options:
+            add_options(command)
+    return parser
 
-    def add_source(command: argparse.ArgumentParser) -> None:
-        command.add_argument(
-            "--source",
-            choices=LANGUAGES,
-            default="en",
-            help="language of the PDF: %(choices)s (default: %(default)s)",
-        )
 
-    command = add("translate", run_translate, ".<target>.pdf", "translate a PDF")
-    add_source(command)
+def add_file_options(command: argparse.ArgumentParser, suffix: str) -> None:
+    command.add_argument("input", type=Path)
+    command.add_argument("-o", "--output", type=Path, help=f"default: <input>{suffix}")
+    command.add_argument("--pages", help="for example 8-10,21 (default: all pages)")
+
+
+def add_source_option(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--source",
+        choices=LANGUAGES,
+        default="en",
+        help="language of the PDF: %(choices)s (default: %(default)s)",
+    )
+
+
+def add_translation_options(command: argparse.ArgumentParser) -> None:
     command.add_argument(
         "--target",
         choices=LANGUAGES,
@@ -68,12 +74,6 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="parallel requests (default: the setting of the loaded model in LM Studio, else 4)",
     )
-    command = add(
-        "inspect", run_inspect, ".inspect.pdf", "mark what would be translated, without a model"
-    )
-    add_source(command)
-    add("roundtrip", run_roundtrip, ".roundtrip.pdf", "write the same text back, to test a PDF")
-    return parser
 
 
 def show(text: str) -> None:
@@ -85,7 +85,7 @@ def warn_about_text(results: list[PageResult], source: str) -> None:
     blocks = [b for r in results for b in r.blocks]
     if not any(b.lines for b in blocks) and not any(r.skipped for r in results):
         print("no text found, these may be scanned pages (there is no OCR)", file=sys.stderr)
-    other = sum(b.keep == "不是原文的語言" for b in blocks)
+    other = sum(b.keep == Keep.LANGUAGE for b in blocks)
     if other > sum(not b.keep for b in blocks):
         print(f"most of the text is not in the language {source!r}, see --source", file=sys.stderr)
 
@@ -177,6 +177,32 @@ def run_roundtrip(args: argparse.Namespace, output: Path) -> int:
     return 0 if passed == len(checks) else 1
 
 
+# Name, description, ending of the output file, function to run, groups of further options
+COMMANDS = [
+    (
+        "translate",
+        "translate a PDF",
+        ".<target>.pdf",
+        run_translate,
+        [add_source_option, add_translation_options],
+    ),
+    (
+        "inspect",
+        "mark what would be translated, without a model",
+        ".inspect.pdf",
+        run_inspect,
+        [add_source_option],
+    ),
+    (
+        "roundtrip",
+        "write the same text back, to test a PDF",
+        ".roundtrip.pdf",
+        run_roundtrip,
+        [],
+    ),
+]
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):  # a console may lack letters of a file name
@@ -187,9 +213,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return args.run(args, output)
     except (PdfglotError, OSError) as error:  # OSError: for example no permission to write
-        print(
-            f"\npdfglot: {error}" if sys.stderr.isatty() else f"pdfglot: {error}", file=sys.stderr
-        )
+        if sys.stderr.isatty():  # leave the line with the progress
+            print(file=sys.stderr)
+        print(f"pdfglot: {error}", file=sys.stderr)
         code = 2
     except KeyboardInterrupt:
         print("\npdfglot: stopped", file=sys.stderr)

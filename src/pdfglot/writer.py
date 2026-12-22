@@ -15,9 +15,10 @@ import pikepdf
 from pikepdf import Array, ContentStreamInstruction, Dictionary, Name, Operator, String
 
 from .font import Fonts
+from .geometry import centre_in, inverse, multiply, upright_view
 from .layout import GlyphItem, Placed, TextItem
 from .model import Block, Box, Glyph, Matrix, PageContent, Paint, Shape
-from .reader import SHOW_TEXT, multiply, split_codes
+from .reader import SHOW_TEXT, split_codes
 
 
 def remove(
@@ -143,19 +144,6 @@ class Canvas:
             self.page.contents_add(self.pdf.make_stream(data))
 
 
-def inverse(m: Matrix) -> Matrix:
-    a, b, c, d, e, f = m
-    det = a * d - b * c
-    return (
-        d / det,
-        -b / det,
-        -c / det,
-        a / det,
-        (c * f - d * e) / det,
-        (b * e - a * f) / det,
-    )
-
-
 def draw_placed(canvas: Canvas, items: Sequence[Placed], fonts: Fonts) -> None:
     for placed in items:
         for fill in placed.fills:
@@ -185,7 +173,7 @@ def move_links(
         old = [
             link.annotation
             for link in content.links
-            if any(_centre_in(g.bbox, link.bbox) for g in block.glyphs if g.text.strip())
+            if any(centre_in(g.bbox, link.bbox) for g in block.glyphs if g.text.strip())
         ]
         if not old or not placed.links:
             continue
@@ -205,11 +193,6 @@ def _same(a: Any, b: Any) -> bool:
     return a.objgen == b.objgen if a.is_indirect and b.is_indirect else a == b
 
 
-def _centre_in(box: Box, region: Box) -> bool:
-    x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-    return region[0] <= x <= region[2] and region[1] <= y <= region[3]
-
-
 def make_bilingual(
     page: pikepdf.Page, original: pikepdf.Page, annotations: list[Any], pdf: pikepdf.Pdf
 ) -> None:
@@ -217,12 +200,7 @@ def make_bilingual(
     turn = int(page.obj.get("/Rotate", 0)) % 360
     x0, y0, x1, y1 = (float(v) for v in page.cropbox)
     width, height = (y1 - y0, x1 - x0) if turn in (90, 270) else (x1 - x0, y1 - y0)
-    view = {
-        0: (1, 0, 0, 1, -x0, -y0),
-        90: (0, -1, 1, 0, -y0, x1),
-        180: (-1, 0, 0, -1, x1, y1),
-        270: (0, 1, -1, 0, y1, -x0),
-    }[turn]
+    view = upright_view(page.cropbox, turn)
     links = []
     for shift, group in ((0, annotations), (width, page.obj.get("/Annots", []))):
         for annotation in group:
