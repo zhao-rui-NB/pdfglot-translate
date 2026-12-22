@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import multiprocessing
 import os
 import sys
-import threading
 import tkinter as tk
-from collections import Counter
+from multiprocessing.process import BaseProcess
 from pathlib import Path
 from queue import SimpleQueue
+from time import monotonic
 from tkinter import filedialog, messagebox
 
 from pdfglot.model import PdfglotError
@@ -18,15 +17,16 @@ from pdfglot.session import Review, settings_for
 from pdfglot.translate import Settings, load_glossary
 
 from . import screen
-from .core import serve
+from .columns import Columns
 from .editor import Editor
 from .look import Look, app_icon
 from .messages import in_chinese
 from .preferences import Preferences, data_folder
 from .render import Renderer
 from .sidebar import PANEL_CLASSES, IconBar, Panel
-from .viewer import JOINED, SIDES, PageData, Position, Viewer
-from .widgets import Button, Grip, Progress, Segments, line
+from .tab import Tab
+from .viewer import JOINED, SIDES, PageData, Viewer
+from .widgets import Button, Progress, Segments, TabBar, line
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -42,8 +42,6 @@ MODES = [
     ("translation", "譯文"),
     ("original", "原文"),
 ]
-ICONS_WIDTH, LEAST_CENTRE = 62, 260  # at 100 %
-LEAST_COLUMNS = {"left": 210, "right": 250}
 
 
 class App:
@@ -52,12 +50,10 @@ class App:
         self.preferences_path = self.folder / "preferences.json"
         self.preferences = Preferences.load(self.preferences_path)
         self.first = path
-        self._forget_document()
         self.panel: str | None = "files"
         self.key = ""
         self.models: list[str] = []
         self.connection = "正在連接模型伺服器"
-        self.saved = ""
         self.viewer: Viewer | None = None
         self.editor: Editor | None = None
         self.checking: str | None = None
@@ -70,11 +66,17 @@ class App:
         self.root.report_callback_exception = self._callback_failed
         self.renderer = Renderer()
         self.events: SimpleQueue = SimpleQueue()
-        self.process = None
-        self._start_core()
+        self.tab = self._new_tab()  # the visible one
+        self.tabs = [self.tab]
+        self.leaving: dict[Path, BaseProcess] = {}  # they still save a closed document
         self.scale = screen.scale_of(self.root)
-        self._place_window()
-        self.build()
+        try:
+            self._place_window()
+            self.build()
+        except BaseException:  # do not leave a dead window and its process behind
+            self.tab.process.kill()
+            self.root.destroy()
+            raise
         self.root.bind("<Configure>", self._configured)
         self.root.bind_all("<MouseWheel>", self._wheel)
         self.root.bind_all("<Control-MouseWheel>", self._zoom_wheel)
@@ -82,10 +84,12 @@ class App:
         for key, action in {
             "o": self.ask_file, "e": self.ask_export, "plus": lambda: self.zoom_all(1),
             "equal": lambda: self.zoom_all(1), "minus": lambda: self.zoom_all(-1),
-            "0": lambda: self.zoom_all(0), "KP_Add": lambda: self.zoom_all(1),
+            "w": lambda: self.close(self.tab), "Tab": lambda: self._next_tab(1),
+            "Shift-Tab": lambda: self._next_tab(-1), "0": lambda: self.zoom_all(0),
+            "KP_Add": lambda: self.zoom_all(1),
             "KP_Subtract": lambda: self.zoom_all(-1),
         }.items():  # fmt: skip
-            self.root.bind(f"<Control-{key}>", lambda event, a=action: a())
+            self.root.bind(f"<Control-{key}>", lambda event, a=action: (a(), "break")[1])
         self.root.after(POLL, self._poll)
         self.root.after(3000, self._watch_theme)
 
@@ -100,23 +104,6 @@ class App:
                 pass
         return tk.Tk()
 
-    def _forget_document(self) -> None:
-        self.path: Path | None = None
-        self.frames: list[tuple[float, float, float, float]] = []
-        self.pages: dict[int, PageData] = {}
-        view = self.preferences.view
-        self.position = Position(mode=view if view in SIDES else JOINED)
-        self.reviews: list[Review] = []
-        self.finished: set[int] = set()
-        self.active: dict[int, tuple[int, int]] = {}
-        self.wanted: list[int] = []  # pages the person wants to have translated
-        self.running = self.pausing = False
-        self.page_range = ""
-        self.asked: int | None = None  # page the core was asked for
-        self.stale: set[int] = set()  # pages that look different now
-        self.message = ""
-        self.exported: float | None = None  # share of a running export
-
     def run(self) -> None:
         self.check_server()
         if self.first:
@@ -125,39 +112,20 @@ class App:
 
     # ------------------------------------------------------------ core process
 
-    def _start_core(self) -> None:
-        here, there = multiprocessing.Pipe()
-        context = multiprocessing.get_context("spawn")
-        self.process = context.Process(target=serve, args=(there, self.folder))
-        self.process.start()
-        there.close()  # so that the end of the process ends the connection
-        self.pipe = here
-
-        def listen() -> None:
-            try:
-                while True:
-                    self.events.put((here, *here.recv()))
-            except (EOFError, OSError):
-                self.events.put((here, "gone"))
-
-        threading.Thread(target=listen, daemon=True).start()
-
     def send(self, *command: object) -> None:
-        try:
-            self.pipe.send(command)
-        except OSError:
-            pass  # the thread that listens notices it too
+        """To the core of the visible document."""
+        self.tab.send(*command)
         if command[0] in ("set_text", "use", "keep", "restore", "choose"):
-            self.saved = "正在儲存"
+            self.tab.saved = "正在儲存"
             self._show_status()
 
     def _poll(self) -> None:
         for _ in range(200):  # leave time for the mouse and the keyboard
             if self.events.empty():
                 break
-            pipe, name, *values = self.events.get()
-            if pipe is self.pipe:
-                getattr(self, f"on_{name}")(*values)
+            tab, name, values = self.events.get()
+            if tab in self.tabs:
+                getattr(self, f"on_{name}")(tab, *values)
         if self.viewer:
             self.viewer.take_pictures()
             self._ask_for_pages()
@@ -165,115 +133,169 @@ class App:
 
     def _ask_for_pages(self) -> None:
         """One page at a time, so that scrolling does not fill the queue of the core."""
-        if self.asked is None:
+        if self.tab.asked is None:
             for number in self.viewer.visible():
-                if number not in self.pages or number in self.stale:
-                    self.stale.discard(number)
-                    self.asked = number
+                if number not in self.tab.pages or number in self.tab.stale:
+                    self.tab.stale.discard(number)
+                    self.tab.asked = number
                     self.send("view", number)
                     break
 
-    def on_gone(self) -> None:
-        self.running = self.pausing = False
-        self.asked, self.active = None, {}
-        self._start_core()
-        path = self.path
-        if path and messagebox.askretrycancel(
-            "PDFGlot", "處理 PDF 的程式意外停止了。你的修改都已經存好。要重新載入這份文件嗎？"
-        ):
-            position = self.position
-            self.open(path)
-            self.position = position
-        elif path:
-            self.close()
+    def on_gone(self, tab: Tab) -> None:
+        tab.running = tab.pausing = False
+        tab.asked, tab.active = None, {}
+        tab.start_core()
+        if tab.path:
+            text = f"處理「{tab.path.name}」的程式意外停止了。你的修改都已經存好。要重新載入嗎？"
+            if messagebox.askretrycancel("PDFGlot", text):
+                self._load(tab, tab.path, keep=True)
+            else:
+                self.close(tab)
 
-    def on_error(self, command: str, message: str) -> None:
+    def on_error(self, tab: Tab, command: str, message: str) -> None:
+        name = f"{tab.path.name}\n\n" if tab.path and len(self.tabs) > 1 else ""
         if command == "open":
-            self.close()
+            self.close(tab)
         if command == "view":
-            self.asked = None
-        self.message, self.exported = "發生問題，請看訊息", None
+            tab.asked = None
+        tab.message, tab.exported = "發生問題，請看訊息", None
         self._refresh()
-        messagebox.showerror("PDFGlot", message)
-        self.message = ""
+        messagebox.showerror("PDFGlot", name + message)
+        tab.message = ""
         self._show_status()
 
     # ------------------------------------------------------------ document
 
     def ask_file(self) -> None:
-        name = filedialog.askopenfilename(
+        names = filedialog.askopenfilenames(
             parent=self.root, title="開啟 PDF", filetypes=[("PDF 文件", "*.pdf")]
         )
-        if name:
+        for name in names:
             self.open(Path(name))
 
     def _dropped(self, event: tk.Event) -> str:
         names = [Path(name) for name in self.root.tk.splitlist(event.data)]
         files = [name for name in names if name.suffix.lower() == ".pdf"]
-        if files:
-            self.root.after_idle(self.open, files[0])
-        else:
-            self.message = "只能開啟 PDF 檔"
+        for file in files:
+            self.root.after_idle(self.open, file)
+        if not files:
+            self.tab.message = "只能開啟 PDF 檔"
             self._show_status()
         return event.action
 
-    def settings(self) -> Settings:
+    def settings(self, tab: Tab) -> Settings:
         preferences = self.preferences
         glossary = {}
         if preferences.glossary:
             glossary = load_glossary(Path(preferences.glossary))
         return settings_for(
-            preferences.source, preferences.target, url=preferences.url,
+            *tab.languages, url=preferences.url,
             model=preferences.model or None, key=self.key or None, glossary=glossary,
         )  # fmt: skip
 
+    def _new_tab(self) -> Tab:
+        now = self.preferences
+        mode = now.view if now.view in SIDES else JOINED
+        return Tab(self.folder, self.events, (now.source, now.target), mode)
+
     def open(self, path: Path) -> None:
+        path = path.resolve()
+        for tab in self.tabs:
+            if tab.path == path:
+                self.select(tab)
+                return
+        if self.tab.path:
+            self.tabs.append(self._new_tab())
+        self.panel = self.panel or "files"
+        self._load(self.tabs[-1], path)
+
+    def _load(self, tab: Tab, path: Path, keep: bool = False) -> None:
+        """Read a document into a tab. ``keep``: go on at the same place."""
+        self.flush()
         try:
-            settings = self.settings()
+            settings = self.settings(tab)
         except PdfglotError as error:  # the glossary has gone
             messagebox.showwarning("PDFGlot", in_chinese(str(error)) + "\n這次先不使用詞彙表。")
             self.preferences.glossary = ""
-            settings = self.settings()
-        self.flush()
-        self._forget_document()
-        self.path = path.resolve()
-        self.message = "正在開啟"
-        self.send("open", self.path, settings)
-        self.panel = self.panel or "files"
-        self.build()
+            settings = self.settings(tab)
+        page, page_range, mode = tab.position.page, tab.page_range, tab.position.mode
+        tab.forget(mode)
+        if keep:
+            tab.position.page, tab.page_range = page, page_range
+        tab.path, tab.message = path, "正在開啟"
+        self.select(tab)
 
-    def close(self) -> None:
-        self.flush()
-        self.send("close")
-        self._forget_document()
-        self.build()
+        def when_saved() -> None:
+            """Closing it a moment ago may still be saving its work."""
+            if path in self.leaving and self.leaving[path].is_alive():
+                self.root.after(50, when_saved)
+            else:
+                self.leaving.pop(path, None)
+                tab.send("open", path, settings)
 
-    def on_opened(self, path: Path, frames: list, finished: set[int]) -> None:
-        self.frames, self.finished, self.message = frames, finished, ""
+        when_saved()
+
+    def select(self, tab: Tab) -> None:
+        self.flush()
+        self.tab = tab
+        self._build_centre()
+        self._build_panel()
+        self._refresh()
+
+    def _next_tab(self, step: int) -> None:
+        self.select(self.tabs[(self.tabs.index(self.tab) + step) % len(self.tabs)])
+
+    def close(self, tab: Tab) -> None:
+        if not tab.path:
+            return
+        self.flush()
+        if len(self.tabs) == 1:
+            tab.send("close")
+            tab.forget(tab.position.mode)
+        else:
+            tab.send("quit")
+            self.leaving[tab.path] = tab.process
+            index = self.tabs.index(tab)
+            self.tabs.remove(tab)
+            tab = self.tabs[max(index - 1, 0)] if tab is self.tab else self.tab
+        self.select(tab)
+
+    def on_opened(self, tab: Tab, path: Path, work: Path, frames: list, finished: set) -> None:
+        tab.frames, tab.finished, tab.work, tab.message = frames, finished, work, ""
+        for other in self.tabs:
+            if other is not tab and other.work == work:  # a copy with the same contents
+                self.close(tab)
+                self.select(other)
+                other.message = "這份文件已經在這個分頁打開了"
+                self._show_status()
+                return
         self.preferences.opened(path)
         self._save_preferences()
-        self.build()
+        if tab is self.tab:
+            self.select(tab)
 
-    def on_page(self, number: int, data: bytes | None, views: list) -> None:
-        version = self.pages[number].version + 1 if number in self.pages else 1
-        self.pages[number] = PageData(version, data, views)
-        if self.asked == number:
-            self.asked = None
-        if self.viewer:
+    def on_page(self, tab: Tab, number: int, data: bytes | None, views: list) -> None:
+        version = tab.pages[number].version + 1 if number in tab.pages else 1
+        tab.pages[number] = PageData(version, data, views)
+        if tab.asked == number:
+            tab.asked = None
+        if tab is self.tab and self.viewer:
             self.viewer.draw()
-        if self.editor and self.position.selected and self.position.selected[0] == number:
-            self._show_selected()
+            if tab.position.selected and tab.position.selected[0] == number:
+                self._show_selected()
 
     def _show_selected(self, message: str = "") -> None:
-        number, name = self.position.selected
-        page = self.pages.get(number)
+        number, name = self.tab.position.selected
+        page = self.tab.pages.get(number)
         view = next((v for v in page.views if v.id == name), None) if page else None
         self.editor.show(view, message)
 
     def pick(self, number: int, name: str, reveal: bool = False) -> None:
-        self.position.selected = number, name
+        self.tab.position.selected = number, name
+        if not self.preferences.editor:
+            self._show_column("right", True)
         self.viewer.select(number, name, reveal)
-        if number in self.pages:
+        if number in self.tab.pages:
             self._show_selected()
             if reveal:
                 self.viewer.select(number, name, reveal)
@@ -289,8 +311,8 @@ class App:
     # ------------------------------------------------------------ translation
 
     def start_or_pause(self) -> None:
-        if self.running:
-            self.pausing = True
+        if self.tab.running:
+            self.tab.pausing = True
             self.send("pause")
             self._refresh()
         else:
@@ -298,76 +320,61 @@ class App:
 
     def _translate(self, again: bool) -> None:
         try:
-            self.wanted = parse_pages(self.page_range or None, len(self.frames))
-            settings = self.settings()
+            self.tab.wanted = self.tab.numbers()
+            settings = self.settings(self.tab)
         except PdfglotError as error:
             messagebox.showerror("PDFGlot", in_chinese(str(error)))
             return
         self.flush()
         self.send("settings", settings)
         if again:
-            self.send("forget", self.wanted)
-            self.finished -= set(self.wanted)
-            self.stale |= set(self.wanted)
-        self.running = True
-        self.send("translate", self.wanted)
+            self.send("forget", self.tab.wanted)
+            self.tab.finished -= set(self.tab.wanted)
+            self.tab.stale |= set(self.tab.wanted)
+        self.tab.running = True
+        self.send("translate", self.tab.wanted)
         self._refresh()
 
     def translate_again(self) -> None:
         self._translate(again=True)
 
-    def work_label(self) -> str:
-        if self.pausing:
-            return "正在暫停"
-        if self.running:
-            return "暫停"
-        if not self.pages_left():
-            return "都翻好了"
-        return "繼續翻譯" if self.finished else "開始翻譯"
+    def on_finished(self, tab: Tab, number: int) -> None:
+        tab.stale.add(number)
 
-    def pages_left(self) -> set[int]:
-        try:
-            return set(parse_pages(self.page_range or None, len(self.frames))) - self.finished
-        except PdfglotError:
-            return set()
-
-    def on_finished(self, number: int) -> None:
-        self.stale.add(number)
-
-    def on_progress(self, active: dict, finished: set[int], running: bool) -> None:
-        changed = (active, finished, running) != (self.active, self.finished, self.running)
-        self.active, self.finished = active, finished
-        if self.running and not running:
-            self.pausing = False
-            self.stale |= set(self.pages)
-        self.running = running
+    def on_progress(self, tab: Tab, active: dict, finished: set[int], running: bool) -> None:
+        changed = (active, finished, running) != (tab.active, tab.finished, tab.running)
+        tab.active, tab.finished = active, finished
+        if tab.running and not running:
+            tab.pausing = False
+            tab.stale |= set(tab.pages)
+        tab.running = running
         if changed:
             self._refresh()
 
-    def failed_pages(self) -> Counter[int]:
-        return Counter(review.page for review in self.reviews if review.state == "failed")
-
-    def on_reviews(self, reviews: list[Review]) -> None:
-        self.reviews, self.saved = reviews, "已自動儲存"
+    def on_reviews(self, tab: Tab, reviews: list[Review]) -> None:
+        tab.reviews, tab.saved = reviews, "已自動儲存"
         self._refresh()
 
     # ------------------------------------------------------------ one block
 
-    def on_changed(self, number: int, name: str, message: str | None) -> None:
-        if self.editor.is_showing(number, name):
-            view = next(v for v in self.pages[number].views if v.id == name)
+    def _is_shown(self, tab: Tab, number: int, name: str) -> bool:
+        return tab is self.tab and bool(self.editor) and self.editor.is_showing(number, name)
+
+    def on_changed(self, tab: Tab, number: int, name: str, message: str | None) -> None:
+        if self._is_shown(tab, number, name):
+            view = next(v for v in tab.pages[number].views if v.id == name)
             rejected = bool(message) and "還沒套用" in message
             self.editor.show(view, message or "")
             if rejected:
-                self.saved = ""
+                tab.saved = ""
                 self._show_status()
 
-    def on_choices(self, number: int, name: str, choices: list) -> None:
-        if self.editor.is_showing(number, name):
+    def on_choices(self, tab: Tab, number: int, name: str, choices: list) -> None:
+        if self._is_shown(tab, number, name):
             self.editor.offer(choices)
 
-    def on_unanswered(self, number: int, name: str, message: str) -> None:
-        if self.editor.is_showing(number, name):
+    def on_unanswered(self, tab: Tab, number: int, name: str, message: str) -> None:
+        if self._is_shown(tab, number, name):
             self.editor.unanswered(message)
 
     def flush(self) -> None:
@@ -377,39 +384,41 @@ class App:
     # ------------------------------------------------------------ export
 
     def ask_export(self) -> None:
-        if not self.frames:
+        if not self.tab.frames:
             return
         self.flush()
         bilingual = self.preferences.bilingual
         ending = "左右對照" if bilingual else "譯文"
         name = filedialog.asksaveasfilename(
             parent=self.root, title="匯出 PDF", defaultextension=".pdf",
-            initialdir=self.path.parent, initialfile=f"{self.path.stem}_{ending}.pdf",
+            initialdir=self.tab.path.parent, initialfile=f"{self.tab.path.stem}_{ending}.pdf",
             filetypes=[("PDF 文件", "*.pdf")],
         )  # fmt: skip
         if not name:
             return
         try:
-            numbers = parse_pages(self.page_range or None, len(self.frames))
+            numbers = self.tab.numbers()
         except PdfglotError as error:
             messagebox.showerror("PDFGlot", in_chinese(str(error)))
             return
-        missing = len(set(numbers) - self.finished)
+        missing = len(set(numbers) - self.tab.finished)
         if missing and not messagebox.askokcancel(
             "PDFGlot", f"有 {missing} 頁還沒有翻完，這些地方會是原文。還是要匯出嗎？"
         ):
             return
-        self.message, self.exported = "正在匯出", 0.0
+        self.tab.message, self.tab.exported = "正在匯出", 0.0
         self._show_status()
         self.send("export", Path(name), numbers, bilingual)
 
-    def on_exporting(self, done: int, total: int) -> None:
-        self.message = f"正在匯出，準備好 {done} / {total} 頁" if done < total else "正在寫入檔案"
-        self.exported = done / total
+    def on_exporting(self, tab: Tab, done: int, total: int) -> None:
+        tab.message = f"正在匯出，準備好 {done} / {total} 頁" if done < total else "正在寫入檔案"
+        tab.exported = done / total
         self._show_status()
 
-    def on_exported(self, target: Path, placed: int, failed: int, damaged: list[int]) -> None:
-        self.message, self.exported = f"已匯出 {target.name}", None
+    def on_exported(
+        self, tab: Tab, target: Path, placed: int, failed: int, damaged: list[int]
+    ) -> None:
+        tab.message, tab.exported = f"已匯出 {target.name}", None
         self._show_status()
         text = f"已經匯出到\n{target}\n\n放進了 {placed} 段譯文。"
         if failed:
@@ -436,7 +445,7 @@ class App:
         self.send("models", self.preferences.url, self.key or None)
         self._show_status()
 
-    def on_models(self, url: str, models: list[str], problem: str | None) -> None:
+    def on_models(self, tab: Tab, url: str, models: list[str], problem: str | None) -> None:
         if url != self.preferences.url:
             return
         self.models = models
@@ -478,35 +487,36 @@ class App:
         self.check_server()
 
     def set_source(self, source: str) -> None:
-        now = self.preferences
-        self._set_languages(source, now.source if source == now.target else now.target)
+        old, target = self.tab.languages
+        self._set_languages(source, old if source == target else target)
 
     def set_target(self, target: str) -> None:
-        now = self.preferences
-        self._set_languages(now.target if target == now.source else now.source, target)
+        source, old = self.tab.languages
+        self._set_languages(old if target == source else source, target)
 
     def swap_languages(self) -> None:
-        self._set_languages(self.preferences.target, self.preferences.source)
+        self._set_languages(*reversed(self.tab.languages))
 
     def _set_languages(self, source: str, target: str) -> None:
-        if (source, target) == (self.preferences.source, self.preferences.target):
+        """For this document, and for those that are opened later."""
+        tab = self.tab
+        if (source, target) == tab.languages:
             return
+        tab.languages = source, target
         self.preferences.source = source
         self._setting("target", target)
-        if self.path:
-            page, page_range = self.position.page, self.page_range
-            self.open(self.path)  # each pair of languages has its own saved work
-            self.position.page, self.page_range = page, page_range
-        self._build_panel()
-        self._refresh()
+        if tab.path:
+            self._load(tab, tab.path, keep=True)  # each pair of languages has its own saved work
+        else:
+            self._build_panel()
 
     def set_pages(self, pages: str) -> None:
         try:
-            if self.frames:
-                parse_pages(pages or None, len(self.frames))
+            if self.tab.frames:
+                parse_pages(pages or None, len(self.tab.frames))
         except PdfglotError as error:
             messagebox.showerror("PDFGlot", in_chinese(str(error)))
-        self.page_range = pages.strip()
+        self.tab.page_range = pages.strip()
 
     def ask_glossary(self) -> None:
         name = filedialog.askopenfilename(
@@ -534,9 +544,9 @@ class App:
         now = self.interface_zoom()
         steps = [z for z in SIZES if (z > now if direction > 0 else z < now)]
         new = 100 if direction == 0 else (steps or [now])[0 if direction > 0 else -1]
-        self.message = ""
+        self.tab.message = ""
         if direction > 0 and new > self._largest_zoom():
-            self.message = "視窗要再大一點，介面才能繼續放大"
+            self.tab.message = "視窗要再大一點，介面才能繼續放大"
         elif new != self.preferences.zoom:
             self._setting("zoom", new)
             self.root.after_idle(self.build)
@@ -608,24 +618,36 @@ class App:
         line(self.root, look, "left")
         self.panel_holder = tk.Frame(self.root, background=c.side, width=1)
         self.panel_holder.pack_propagate(False)
-        self.editor_holder: tk.Frame | None = None
-        self.panel_grip = self._grip(self.root, "left")
+        self.columns = Columns(self.root, look, self.preferences, self._show_column)
+        self.panel_grip = self.columns.grip(self.root, "left")
         self.current_panel: Panel | None = None
         self.centre = tk.Frame(self.root, background=c.centre)
         self.centre.pack(side="right", fill="both", expand=True)
+        self._build_centre()
         self._build_panel()
-        if self.frames:
+        self._refresh()
+
+    def _build_centre(self) -> None:
+        for child in self.centre.winfo_children():
+            child.destroy()
+        self.viewer, self.editor, self.percent = None, None, None
+        self.columns.holders.pop("right", None)
+        self.tab_bar = TabBar(self.centre, self.look, self.select, self.close, self.ask_file)
+        if self.tab.path:
+            self.tab_bar.pack(fill="x")
+            line(self.centre, self.look, "top")
+        if self.tab.frames:
             self._build_document()
-            self._size_columns()
+            self.columns.fit()
         else:
             self._build_welcome()
-        self._refresh()
 
     def _build_panel(self) -> None:
         if self.current_panel:
             self.current_panel.destroy()
             self.current_panel = None
         if self.panel:
+            self.columns.holders["left"] = self.panel_holder
             self.panel_holder.pack(side="left", fill="y", before=self.centre)
             self.panel_grip.pack(side="left", fill="y", before=self.centre)
             self.current_panel = PANEL_CLASSES[self.panel](self.panel_holder, self, self.panel)
@@ -633,16 +655,34 @@ class App:
         else:
             self.panel_holder.pack_forget()
             self.panel_grip.pack_forget()
-        self._size_columns()
+            self.columns.holders.pop("left", None)
+        self.columns.fit()
+
+    def _show_column(self, name: str, shown: bool) -> None:
+        """A column was pulled so narrow that it closes, or was opened again."""
+        if name == "left":
+            self.toggle_panel(self.panel)
+        else:
+            self._setting("editor", shown)
+            self._place_editor()
+
+    def _place_editor(self) -> None:
+        if self.preferences.editor:
+            self.columns.holders["right"] = self.editor_holder
+            self.editor_holder.pack(side="right", fill="y", before=self.editor_grip)
+        else:
+            self.columns.holders.pop("right", None)
+            self.editor_holder.pack_forget()
+        self.columns.fit()
 
     def _build_welcome(self) -> None:
         look, c = self.look, self.look.colours
         box = tk.Frame(self.centre, background=c.centre)
         box.place(relx=0.5, rely=0.45, anchor="center")
-        title = "正在開啟" if self.path else "把 PDF 拖進來"
+        title = "正在開啟" if self.tab.path else "把 PDF 拖進來"
         options = {"background": c.centre, "foreground": c.text}
         tk.Label(box, text=title, font=look.title, **options).pack()
-        if not self.path:
+        if not self.tab.path:
             Button(box, look, "選擇檔案", self.ask_file, primary=True).pack(pady=look.px(18))
             options["foreground"] = c.quiet
             hint = "在左側的「翻譯設定」選語言、頁數和模型"
@@ -650,27 +690,18 @@ class App:
 
     def _build_document(self) -> None:
         look, c, px = self.look, self.look.colours, self.look.px
-        head = tk.Frame(self.centre, background=c.bar, height=px(48))
+        head = tk.Frame(self.centre, background=c.centre, height=px(44))
         head.pack(fill="x")
         head.pack_propagate(False)
         line(self.centre, look, "top")
-        tab = tk.Frame(head, background=c.centre)
-        tab.pack(side="left", fill="y")
-        tk.Frame(tab, background=c.accent, height=px(2)).pack(fill="x")
-        close = tk.Label(
-            tab, image=look.icon("close", c.quiet, 18), background=c.centre, cursor="hand2",
-            padx=px(10),
-        )  # fmt: skip
-        close.bind("<Button-1>", lambda event: self.close())
         Button(head, look, "匯出 PDF", self.ask_export, primary=True, height=32).pack(
             side="right", padx=px(10)
         )
-        Segments(head, look, MODES, self.position.mode, self._set_mode, height=32).pack(
-            side="right"
+        Segments(head, look, MODES, self.tab.position.mode, self._set_mode, height=32).pack(
+            side="left", padx=(px(14), 0)
         )
-        zoom = tk.Frame(head, background=c.bar)
-        zoom.pack(side="right", padx=px(12))
-        self.percent = None
+        zoom = tk.Frame(head, background=c.centre)
+        zoom.pack(side="left", padx=px(12))
         for text, step in (("−", -1), ("", 0), ("+", 1)):
             button = Button(
                 zoom, look, text, lambda s=step: self.zoom(s), quiet=True, height=32, padding=9
@@ -678,74 +709,20 @@ class App:
             button.pack(side="left")
             if step == 0:
                 self.percent = button
-        close.pack(side="right", padx=(0, px(8)))
-        # Last, so that a long name gives way to the buttons
-        tk.Label(
-            tab, text=self.path.name, font=look.text, background=c.centre, foreground=c.text,
-        ).pack(side="left", padx=(px(16), px(8)), fill="y")  # fmt: skip
-
         self.editor_holder = tk.Frame(self.centre, background=c.side, width=1)
-        self.editor_holder.pack(side="right", fill="y")
         self.editor_holder.pack_propagate(False)
-        self._grip(self.centre, "right").pack(side="right", fill="y")
+        self.editor_grip = self.columns.grip(self.centre, "right")
+        self.editor_grip.pack(side="right", fill="y")
+        self._place_editor()
         self.editor = Editor(self.editor_holder, look, self.send)
         self.editor.pack(fill="both", expand=True)
         self.viewer = Viewer(
-            self.centre, look, self.path, self.frames, self.pages, self.position,
+            self.centre, look, self.tab.path, self.tab.frames, self.tab.pages, self.tab.position,
             self.preferences.marks, self.renderer, self.pick, self._moved,
         )  # fmt: skip
         self.viewer.pack(side="left", fill="both", expand=True)
-        if self.position.selected:
+        if self.tab.position.selected:
             self._show_selected()
-
-    # ------------------------------------------------------------ columns
-
-    def _grip(self, parent: tk.Misc, name: str) -> Grip:
-        """The edge of the left or right column, to pull it wider. A double click undoes that."""
-        sign = 1 if name == "left" else -1
-
-        def start() -> None:
-            self.pulled = self._column_widths()[name]
-
-        def pull(distance: int) -> None:
-            self._pull_column(name, self.pulled + sign * distance / self.look.scale)
-
-        def reset() -> None:
-            self._pull_column(name, getattr(Preferences, name))
-
-        # The line belongs on the side of the pages
-        return Grip(parent, self.look, "right" if name == "left" else "left", start, pull, reset)
-
-    def _pull_column(self, name: str, width: float) -> None:
-        room = getattr(self.preferences, name) + self._spare_room()
-        setattr(self.preferences, name, round(max(min(width, room), LEAST_COLUMNS[name])))
-        self._size_columns()
-
-    def _spare_room(self) -> float:
-        """What the pages have more than they need."""
-        whole = self.root.winfo_width() / self.look.scale - ICONS_WIDTH - LEAST_CENTRE
-        return whole - sum(self._shown_columns().values())
-
-    def _shown_columns(self) -> dict[str, int]:
-        shown = {"left": self.panel, "right": self.editor_holder}
-        return {name: getattr(self.preferences, name) for name, on in shown.items() if on}
-
-    def _column_widths(self) -> dict[str, float]:
-        """The chosen widths, or less if the window is too small for them."""
-        widths, spare = dict(self._shown_columns()), self._spare_room()
-        for name in ("right", "left"):
-            if name in widths and spare < 0:
-                less = min(-spare, max(widths[name] - LEAST_COLUMNS[name], 0))
-                widths[name] -= less
-                spare += less
-        return widths
-
-    def _size_columns(self) -> None:
-        widths, px = self._column_widths(), self.look.px
-        if "left" in widths:
-            self.panel_holder.configure(width=px(widths["left"]))
-        if "right" in widths:
-            self.editor_holder.configure(width=px(widths["right"]))
 
     def _set_mode(self, mode: str) -> None:
         self._setting("view", mode)
@@ -767,39 +744,24 @@ class App:
         self._refresh()
 
     def _refresh(self) -> None:
-        """Show what has changed in the columns and at the bottom."""
-        self.icons.show(self.panel, self.failed_pages().total())
+        """Show what has changed in the tabs, the columns and at the bottom."""
+        self.tab_bar.show(self.tabs, self.tab)
+        self.icons.show(self.panel, self.tab.failed_pages().total())
         if self.current_panel:
             self.current_panel.refresh()
         self._show_status()
 
     def _show_status(self) -> None:
         self.left_status["text"] = self.connection
-        done = len(self.finished & set(self.wanted))
-        if self.message:
-            text = self.message
-        elif self.pausing:
-            text = "正在暫停，等模型答完"
-        elif self.running:
-            text = f"正在翻譯，完成 {done} / {len(self.wanted)} 頁"
-        elif self.frames:
-            text = f"已翻譯 {len(self.finished)} / {len(self.frames)} 頁"
-        else:
-            text = ""
-        self.middle_status["text"] = text
-        share = done / len(self.wanted) if self.running and self.wanted else None
-        self.progress.show(self.exported if self.exported is not None else share)
-        count = sum(review.state == "changed" for review in self.reviews)
-        edits = f"你改過 {count} 段" if count else "還沒有修改"
-        self.right_status["text"] = (
-            "，".join(filter(None, [edits, self.saved])) if self.frames else ""
-        )
+        self.middle_status["text"] = self.tab.status()
+        self.progress.show(self.tab.progress())
+        self.right_status["text"] = self.tab.edits()
 
     # ------------------------------------------------------------ monitors and mouse
 
     def _configured(self, event: tk.Event) -> None:
         if event.widget is self.root:
-            self._size_columns()
+            self.columns.fit()
         if event.widget is self.root and screen.scale_of(self.root) != self.scale:
             if not self.rescaling:
                 self.rescaling = self.root.after(120, self._rescale)
@@ -877,9 +839,12 @@ class App:
         if self.root.state() == "normal":
             self._window_size()
         self._save_preferences()
-        self.send("quit")
+        for tab in self.tabs:
+            tab.send("quit")
         self.root.withdraw()
         for timer in self.root.tk.splitlist(self.root.tk.call("after", "info")):
             self.root.tk.call("after", "cancel", timer)  # the widgets still own the commands
-        self.process.join(15)  # it saves the work
+        end = monotonic() + 15
+        for process in [*(tab.process for tab in self.tabs), *self.leaving.values()]:
+            process.join(max(end - monotonic(), 0))  # it saves the work
         self.root.destroy()

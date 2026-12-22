@@ -76,7 +76,8 @@ class Core:
     def do_open(self, path: Path, settings: Settings) -> None:
         self.do_close()
         self.session = Session(path, self.folder, settings)
-        self.send("opened", path, self.session.frames(), set(self.session.finished))
+        session = self.session
+        self.send("opened", path, session.path, session.frames(), set(session.finished))
         self._report()
 
     def do_close(self) -> None:

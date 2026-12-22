@@ -26,6 +26,7 @@ class Preferences:
     view: str = "joined"  # how original and translation are shown, see viewer.SIDES
     left: int = 240  # width of the columns, at a scale of 100 %
     right: int = 290
+    editor: bool = True  # whether the right column is open
     url: str = Settings.url
     model: str = ""  # empty: the only one that is loaded
     source: str = "en"  # languages, see pdfglot.languages

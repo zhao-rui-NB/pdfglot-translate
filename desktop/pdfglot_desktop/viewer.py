@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PIL import ImageTk
+from PIL import Image, ImageTk
 
 from pdfglot.session import BlockView
 
@@ -68,7 +68,9 @@ class Viewer(tk.Frame):
         self.position, self.marks, self.renderer = position, marks, renderer
         self.on_pick, self.on_move = on_pick, on_move
         self.pictures: dict[tuple, ImageTk.PhotoImage] = {}
+        self.images: dict[tuple, Image.Image] = {}  # the same, to make them larger or smaller
         self.latest: dict[tuple[str, int], tuple] = {}  # last picture of a page, until a new one
+        self.interim: dict[tuple[str, int], tuple[float, ImageTk.PhotoImage]] = {}
         self.over: tuple[int, str] | None = None
         self.tops: list[int] = []
         self.canvases: list[tk.Canvas] = []
@@ -379,14 +381,16 @@ class Viewer(tk.Frame):
                 for side in self.sides:
                     self._picture(number, side, jobs)
         near = range(min(visible) - 2, max(visible) + 3)
-        self.pictures = {key: p for key, p in self.pictures.items() if key[1] in near}
+        for kept in (self.pictures, self.images):
+            for key in [key for key in kept if key[1] not in near]:
+                del kept[key]
         self.renderer.want(jobs)
 
     def _picture(self, number: int, side: str, jobs: list[Job]) -> ImageTk.PhotoImage | None:
         page = self.pages.get(number)
         translated = side == TRANSLATION and page and page.data
         kind, version = (TRANSLATION, page.version) if translated else (ORIGINAL, 0)
-        key = kind, number, version, round(self.scale, 4)
+        key = kind, number, version, round(self.scale, 4), id(self.latest)  # of this viewer
         if key in self.pictures:
             self.latest[side, number] = key
             return self.pictures[key]
@@ -395,7 +399,20 @@ class Viewer(tk.Frame):
                 self.scale)
         )  # fmt: skip
         old = self.latest.get((side, number))
-        return self.pictures.get(old) if old and old[3] == key[3] else None
+        if old and old[3] == key[3]:
+            return self.pictures.get(old)
+        return self._interim(number, side, old) if old in self.images else None
+
+    def _interim(self, number: int, side: str, old: tuple) -> ImageTk.PhotoImage | None:
+        """The old picture in the new size, blurred but at once, until the sharp one is ready."""
+        size = self._size(number)
+        if max(size) > 2500:
+            return None
+        scale, picture = self.interim.get((side, number), (0, None))
+        if scale != self.scale:
+            picture = ImageTk.PhotoImage(self.images[old].resize(size), master=self)
+            self.interim[side, number] = self.scale, picture
+        return picture
 
     def _draw_shadow(self, number: int, canvas: tk.Canvas) -> None:
         left, top = self._left(number), self.tops[number - 1] + self.label
@@ -459,7 +476,8 @@ class Viewer(tk.Frame):
         new = False
         while not self.renderer.finished.empty():
             key, picture = self.renderer.finished.get()
-            if picture:
+            if picture and key[-1] == id(self.latest):
+                self.images[key] = picture
                 self.pictures[key] = ImageTk.PhotoImage(picture, master=self)
                 new = True
         if new:

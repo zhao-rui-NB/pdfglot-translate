@@ -32,6 +32,8 @@ The desktop app is a package of its own in `desktop/`. Nothing in `src/` knows a
 | Module in `desktop/pdfglot_desktop` | Work |
 | --- | --- |
 | `app.py` | The window: connects the core, the pages and the columns |
+| `tab.py` | One open document: its state and its core process |
+| `columns.py` | Width of the columns; only a line moves while one is pulled |
 | `core.py` | Second process that works on the PDF; commands and events are tuples |
 | `viewer.py` | The pages, original and translation side by side |
 | `render.py` | Thread that draws pages with PDFium |
@@ -83,7 +85,7 @@ nothing else on the page moves.
 sentence becomes a block of its own whose space is that cell. All other table text keeps its
 original instructions. If a cell border runs through text, the cells are not trusted.
 
-**Desktop app.** The PDF work runs in a second process, so the window never waits. If that
+**Desktop app.** Every open document has a second process for its PDF work, so the window never waits. If that
 process stops, the window starts a new one and opens the saved work again. Work is found by
 the content of the PDF, and each block by its text and place, so old work never lands on
 another block.
@@ -93,7 +95,8 @@ in several processes if there are many. A recognised page refers to objects of t
 travel between processes as their number in the file.
 
 **Monitors.** All sizes, also those of fonts, are pixels computed for the scale of the
-monitor and the size a person chose for the interface. When the window lands on a monitor with another scale, everything in it is built
+monitor and the size a person chose for the interface. When the window lands on a monitor with another
+scale, everything in it is built
 again from the state of the app. Nothing is stretched, so nothing drifts.
 
 **Licences.** PyMuPDF is not used because of its AGPL licence. No code is copied from

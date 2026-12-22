@@ -696,51 +696,168 @@ class Progress(tk.Canvas):
 
 
 class Grip(tk.Frame):
-    """The edge of a column. ``pull`` gets the distance of the mouse since the start."""
+    """The edge of a column. ``on_pull`` gets the distance of the mouse since the start."""
 
-    def __init__(
-        self,
-        parent: tk.Misc,
-        look: Look,
-        side: str,
-        start: Callable[[], object],
-        pull: Callable[[int], object],
-        reset: Callable[[], object],
-    ):
+    def __init__(self, parent: tk.Misc, look: Look, side: str):
         c = look.colours
         super().__init__(parent, background=c.side, width=look.px(6), cursor="sb_h_double_arrow")
-        self.start, self.pull = start, pull
-        self.held, self.over, self.from_x = False, False, 0
+        self.look, self.side, self.from_x = look, side, 0
+        self.on_press: Callable[[], object]
+        self.on_pull: Callable[[int], object]
+        self.on_release: Callable[[], object]
+        self.on_double: Callable[[], object]
         self.edge = tk.Frame(self, background=c.line, cursor="sb_h_double_arrow")
-        self.side = side
-        self.look = look
-        self._draw()
+        self._draw(False)
         for widget in (self, self.edge):
-            widget.bind("<Enter>", lambda event: self._change(over=True))
-            widget.bind("<Leave>", lambda event: self._change(over=False))
+            widget.bind("<Enter>", lambda event: self._draw(True))
+            widget.bind("<Leave>", lambda event: self._draw(False))
             widget.bind("<Button-1>", self._press)
-            widget.bind("<B1-Motion>", lambda event: self.pull(event.x_root - self.from_x))
-            widget.bind("<ButtonRelease-1>", lambda event: self._change(held=False))
-            widget.bind("<Double-Button-1>", lambda event: reset())
+            widget.bind("<B1-Motion>", lambda event: self.on_pull(event.x_root - self.from_x))
+            widget.bind("<ButtonRelease-1>", lambda event: self.on_release())
+            widget.bind("<Double-Button-1>", lambda event: self.on_double())
 
     def _press(self, event: tk.Event) -> None:
         self.from_x = event.x_root
-        self.start()
-        self._change(held=True)
+        self.on_press()
 
-    def _change(self, **states: bool) -> None:
-        for name, value in states.items():
-            setattr(self, name, value)
-        self._draw()
-
-    def _draw(self) -> None:
-        c, on = self.look.colours, self.held or self.over
-        self.edge.configure(background=c.accent if on else c.line)
+    def _draw(self, over: bool) -> None:
+        self.edge.configure(background=self.look.colours.accent if over else self.look.colours.line)
         right = self.side == "right"
         self.edge.place(
             relx=int(right), anchor="ne" if right else "nw", relheight=1,
-            width=self.look.px(3) if on else 1,
+            width=self.look.px(3) if over else 1,
         )  # fmt: skip
+
+
+class TabBar(tk.Canvas):
+    """The open documents. The middle button or the cross closes one, the plus opens another."""
+
+    def __init__(
+        self, parent: tk.Misc, look: Look, pick: Callable, close: Callable, more: Callable
+    ):
+        super().__init__(
+            parent, background=look.colours.bar, height=look.px(36), width=1, highlightthickness=0
+        )
+        self.look, self.pick, self.close, self.more = look, pick, close, more
+        self.tabs: Sequence = ()
+        self.current: object = None
+        self.over: tuple[int, bool] = -1, False  # which tab, and whether on its cross
+        self.first = 0  # tabs that are hidden at the left
+        self.timer: str | None = None
+        self.tip = Tip(self, look)
+        self.bind("<Configure>", lambda event: self.draw())
+        self.bind("<Button-1>", self._press)
+        self.bind("<ButtonRelease-2>", lambda event: self._close(self._at(event.x)[0]))
+        self.bind("<Motion>", self._move)
+        self.bind("<Leave>", lambda event: self._hover((-1, False)))
+
+    def show(self, tabs: Sequence, current: object) -> None:
+        shown = [tab for tab in tabs if tab.path]
+        moved = current is not self.current or len(shown) != len(self.tabs)
+        self.tabs, self.current = shown, current
+        if moved and current in self.tabs:
+            index = self.tabs.index(current)
+            self.first = min(max(self.first, index + 1 - self._room()), index)
+        self.draw()
+
+    def on_wheel(self, steps: float) -> None:
+        self.first += 1 if steps > 0 else -1
+        self.draw()
+
+    def _room(self) -> int:
+        """How many tabs fit without getting narrower than they may."""
+        return max((self.winfo_width() - self.look.px(40)) // self.look.px(120), 1)
+
+    def _width(self) -> int:
+        count = min(len(self.tabs), self._room())
+        room = (self.winfo_width() - self.look.px(40)) // max(count, 1)
+        return max(min(room, self.look.px(230)), self.look.px(80))
+
+    def _at(self, x: int) -> tuple[int, bool]:
+        width = self._width()
+        index = self.first + x // width
+        if 0 <= index < min(len(self.tabs), self.first + self._room()):
+            return index, x % width >= width - self.look.px(32)
+        return -1, False
+
+    def _is_more(self, x: int) -> bool:
+        start = min(len(self.tabs) - self.first, self._room()) * self._width()
+        return start <= x < start + self.look.px(40)
+
+    def _press(self, event: tk.Event) -> None:
+        index, on_cross = self._at(event.x)
+        if self._is_more(event.x):
+            self.more()
+        elif on_cross:
+            self._close(index)
+        elif index >= 0 and self.tabs[index] is not self.current:
+            self.pick(self.tabs[index])
+
+    def _close(self, index: int) -> None:
+        if index >= 0:
+            self.close(self.tabs[index])
+
+    def _move(self, event: tk.Event) -> None:
+        index, on_cross = self._at(event.x)
+        more = self._is_more(event.x)
+        self["cursor"] = "hand2" if index >= 0 or more else ""
+        self._hover((-2 if more else index, on_cross))
+        text = "開啟另一份 PDF" if more else ""
+        if index >= 0:
+            text = "關閉" if on_cross else str(self.tabs[index].path)
+        self.tip.change(text, (event.x // self.look.px(40) * self.look.px(40), self.look.px(40)))
+
+    def _hover(self, over: tuple[int, bool]) -> None:
+        if over != self.over:
+            self.over = over
+            self.draw()
+
+    def draw(self) -> None:
+        look, c, px = self.look, self.look.colours, self.look.px
+        self.delete("all")
+        self.pictures = []
+        self.first = min(max(self.first, 0), max(len(self.tabs) - self._room(), 0))
+        width, height, middle, x = self._width(), px(36), px(19), 0
+
+        def put(where: int, picture: tk.PhotoImage) -> None:
+            self.pictures.append(picture)
+            self.create_image(where, middle, image=picture)
+
+        moving = False
+        for index in range(self.first, min(len(self.tabs), self.first + self._room())):
+            tab = self.tabs[index]
+            on, over = tab is self.current, index == self.over[0]
+            ground = c.centre if on else c.hover if over else c.bar
+            self.create_rectangle(x, 0, x + width, height, width=0, fill=ground)
+            if on:
+                self.create_rectangle(x, 0, x + width, px(2), width=0, fill=c.accent)
+            self.create_line(x + width - 1, 0, x + width - 1, height, fill=c.line)
+            left = x + px(14)
+            if tab.running:
+                put(left + px(8), look.sign("working", monotonic() / TURN % 1))
+                left += px(24)
+                moving = True
+            if on or over:
+                if over and self.over[1]:
+                    fill = mix(ground, c.quiet, 0.2)
+                    put(x + width - px(18), look.rounded(px(24), px(24), fill, ground, radius=5))
+                put(x + width - px(18), look.icon("close", c.text if over else c.quiet, 18))
+            ink = c.text if on else c.quiet
+            name = shorten(tab.path.name, look.text, x + width - px(34) - left)
+            self.create_text(left, middle, text=name, font=look.text, fill=ink, anchor="w")
+            x += width
+        if self.over[0] == -2:
+            put(x + px(20), look.rounded(px(28), px(28), c.hover, c.bar, radius=5))
+        put(x + px(20), look.icon("plus", c.quiet, 20))
+        if self.timer:
+            self.after_cancel(self.timer)
+        self.timer = self.after(50, self.draw) if moving else None
+
+    def destroy(self) -> None:
+        if self.timer:
+            self.after_cancel(self.timer)
+            self.timer = None
+        super().destroy()
 
 
 def line(parent: tk.Misc, look: Look, side: str) -> tk.Frame:

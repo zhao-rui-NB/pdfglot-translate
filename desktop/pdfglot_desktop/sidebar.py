@@ -128,7 +128,8 @@ class FilesPanel(Panel):
         self.name = self._add(Paragraph(self, look, "", font=look.bold), 12)
         self.work = Button(self, look, "", app.start_or_pause, primary=True)
         self.pages = RowList(self, look, lambda number: app.go_to(number))
-        recent = [Path(path) for path in app.preferences.recent if path != str(app.path)]
+        opened = {str(tab.path) for tab in app.tabs}
+        recent = [Path(path) for path in app.preferences.recent if path not in opened]
         if recent:
             self.recent = RowList(self, look, lambda path: app.open(path))
             self.recent.canvas.configure(height=min(len(recent), 5) * self.recent.height)
@@ -140,35 +141,35 @@ class FilesPanel(Panel):
 
     def refresh(self) -> None:
         app, c = self.app, self.look.colours
-        if not app.path:
+        if not app.tab.path:
             self.name["text"] = "還沒有開啟檔案"
             return
-        self.name["text"] = app.path.name
+        self.name["text"] = app.tab.path.name
         if not self.pages.winfo_manager():
             self._add(self.work, 10)
             self.pages.pack(fill="both", expand=True, pady=(self.look.px(10), 0))
-        self.work.say(app.work_label())
-        can_work = app.running or bool(app.pages_left())
-        self.work.enable(can_work and not app.pausing)
-        failed = app.failed_pages()
+        self.work.say(app.tab.work_label())
+        can_work = app.tab.running or bool(app.tab.pages_left())
+        self.work.enable(can_work and not app.tab.pausing)
+        failed = app.tab.failed_pages()
         rows = []
-        for number in range(1, len(app.frames) + 1):
+        for number in range(1, len(app.tab.frames) + 1):
             note = sign = hint = colour = ""
             if number in failed:
                 note, sign, colour = f"{failed[number]} 段", "review", c.warn
                 hint = f"有 {failed[number]} 段需要查看"
-            elif number in app.finished:
+            elif number in app.tab.finished:
                 sign, hint = "done", "完成"
-            elif number in app.active:
-                note, sign, hint = "{} / {}".format(*app.active[number]), "working", "翻譯中"
-            elif app.running and number in app.wanted:
+            elif number in app.tab.active:
+                note, sign, hint = "{} / {}".format(*app.tab.active[number]), "working", "翻譯中"
+            elif app.tab.running and number in app.tab.wanted:
                 sign, hint = "waiting", "等待翻譯"
             rows.append(Row(number, f"第 {number} 頁", note, colour, sign=sign, hint=hint))
-        self.pages.show(rows, app.position.page)
+        self.pages.show(rows, app.tab.position.page)
 
     def moved(self) -> None:
-        if self.pages.current != self.app.position.page:
-            self.pages.reveal(self.app.position.page)
+        if self.pages.current != self.app.tab.position.page:
+            self.pages.reveal(self.app.tab.position.page)
 
 
 class ReviewPanel(Panel):
@@ -179,13 +180,13 @@ class ReviewPanel(Panel):
     def refresh(self) -> None:
         app, c = self.app, self.look.colours
         groups = [
-            ("failed", "沒有翻成", "都處理好了" if app.finished else "還沒有開始翻譯"),
+            ("failed", "沒有翻成", "都處理好了" if app.tab.finished else "還沒有開始翻譯"),
             ("changed", "你改過的", "還沒有修改"),
             ("lost", "找不到位置的舊修改", None),
         ]
         rows = []
         for state, title, empty in groups:
-            found = [review for review in app.reviews if review.state == state]
+            found = [review for review in app.tab.reviews if review.state == state]
             if found or empty:
                 title = f"{title}（{len(found)}）" if found else f"{title}：{empty}"
                 rows.append(Row(None, title, heading=True))
@@ -193,7 +194,7 @@ class ReviewPanel(Panel):
             for review in found:
                 note = f"第 {review.page} 頁，{review.reason}"
                 rows.append(Row((review.page, review.id), review.source, note, colour))
-        self.list.show(rows, app.position.selected)
+        self.list.show(rows, app.tab.position.selected)
 
 
 class GlossaryPanel(Panel):
@@ -230,17 +231,17 @@ class TranslationPanel(Panel):
 
         languages = list(LANGUAGE_NAMES.items())
         self._label("原文語言")
-        self._add(Choice(inside, look, languages, preferences.source, app.set_source), 4)
+        self._add(Choice(inside, look, languages, app.tab.languages[0], app.set_source), 4)
         row = self._add(tk.Frame(inside, background=c.side), 8)
         Paragraph(row, look, "翻譯成").pack(side="left", anchor="s")
         swap = Button(row, look, "對調", app.swap_languages, quiet=True, colour=c.link, height=28)
         swap.pack(side="right")
-        self._add(Choice(inside, look, languages, preferences.target, app.set_target), 4)
-        if (preferences.source, preferences.target) not in TESTED:
+        self._add(Choice(inside, look, languages, app.tab.languages[1], app.set_target), 4)
+        if app.tab.languages not in TESTED:
             hint = "這個組合可以翻，但還沒有仔細測試過。"
             self._add(Paragraph(inside, look, hint, c.warn), 6)
         self._label("要翻哪幾頁（空白是全部，例如 8-10,21）")
-        self._add(Field(inside, look, app.page_range, app.set_pages), 4)
+        self._add(Field(inside, look, app.tab.page_range, app.set_pages), 4)
         self._label("模型伺服器")
         self._add(Field(inside, look, preferences.url, app.set_url), 4)
         self._label("模型")
@@ -267,7 +268,7 @@ class TranslationPanel(Panel):
         self._add(Paragraph(self.inside, self.look, text), 12)
 
     def refresh(self) -> None:
-        self.again.enable(bool(self.app.finished) and not self.app.running)
+        self.again.enable(bool(self.app.tab.finished) and not self.app.tab.running)
 
 
 class SettingsPanel(Panel):
