@@ -1,0 +1,8 @@
+register,暫存器
+interrupt,中斷
+clock,時脈
+ground,接地
+pull-up resistor,上拉電阻
+duty cycle,工作週期
+bus,匯流排
+bit,位元

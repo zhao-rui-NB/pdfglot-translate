@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pdfglot-translate"
+version = "0.1.0"
+description = "Translate PDF datasheets and documents with a local LLM, keeping the original layout"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT AND OFL-1.1"
+license-files = ["LICENSE", "src/pdfglot/fonts/OFL.txt"]
+keywords = ["pdf", "translation", "datasheet", "llm", "traditional-chinese"]
+dependencies = [
+    "pdfplumber>=0.11",
+    "pikepdf>=9",
+    "pypdfium2>=4.30",
+    "pillow>=10",
+    "fonttools>=4.50",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+pdfglot = "pdfglot.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pdfglot = ["fonts/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["output"]
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

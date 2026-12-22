@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Vendor PDFs must not be redistributed; results are local only
+*.pdf
+output/
+!examples/demo.pdf

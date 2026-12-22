@@ -1,0 +1,120 @@
+# PDFGlot
+
+用自己電腦上的 AI 模型，把英文 PDF datasheet 和技術文件翻成繁體中文，並保留原本的排版。
+
+[English](README.en.md)
+
+![左邊是英文原文，右邊是翻譯後的同一頁](docs/images/demo.png)
+
+這是用 [examples/demo.pdf](examples/demo.pdf) 實際翻譯的結果，沒有人工修改。小型模型仍會出錯：圖中 RATE 說明的「較高的電壓」，原文其實是「較高的測量頻率」。
+
+> **早期版本。** 重要的數值和規格，請一定要對照原文。
+
+## 特色
+
+- **排版不變：** 只替換文字。圖片、線條、表格和程式碼沿用原檔，不重新繪製。
+- **左右對照：** 左邊原文，右邊譯文。也可以只輸出譯文。
+- **適合 datasheet：** 表格只翻譯說明的句子，暫存器名稱、數值和單位保持原樣。
+- **會檢查譯文：** 少了數字或名稱時會重翻，再不行就保留原文，並列在報告裡。
+- **詞彙表：** 可以指定專業用語的翻法。
+- **在自己的電腦上執行：** 使用 LM Studio 時，文件內容不會傳到網路上。
+
+## 安裝
+
+需要 [Python](https://www.python.org/downloads/) 3.11 以上和 [Git](https://git-scm.com/)。
+
+```
+git clone https://github.com/zhao-rui-NB/pdfglot-translate.git
+cd pdfglot-translate
+python -m venv .venv
+```
+
+啟用虛擬環境。Windows：
+
+```
+.venv\Scripts\activate
+```
+
+如果 PowerShell 顯示「已停用指令碼執行」，先執行 `Set-ExecutionPolicy -Scope Process RemoteSigned`，它只影響目前這個視窗。
+
+Linux、macOS：
+
+```
+source .venv/bin/activate
+```
+
+安裝：
+
+```
+pip install .
+```
+
+以後每次開新的終端機，都要先啟用虛擬環境。
+
+## 開始使用
+
+1. 安裝 [LM Studio](https://lmstudio.ai)，下載並載入一個翻譯模型。我們測試的是 Tencent 的 `hy-mt3-1.8b`（Q8_0）。
+2. 在 LM Studio 的 Developer 頁面啟動伺服器，連接埠用預設的 1234。
+3. 翻譯範例：
+
+```
+pdfglot translate examples/demo.pdf
+```
+
+完成後，`examples` 資料夾會多出兩個檔案：`demo.zh-TW.pdf` 是左右對照的譯文，`demo.zh-TW.report.md` 是報告，列出沒有翻成的段落。
+
+## 指令
+
+| 指令 | 用途 |
+| --- | --- |
+| `pdfglot translate 檔案.pdf` | 翻譯 |
+| `pdfglot inspect 檔案.pdf` | 用顏色標出哪些會翻譯、哪些保持原樣，不需要模型 |
+| `pdfglot roundtrip 檔案.pdf` | 移除文字再寫回去，比對畫面，用來測試這份 PDF 能不能處理 |
+
+三個指令都可以加上 `--pages 8-10,21` 選擇頁數，用 `-o 輸出.pdf` 指定輸出的檔名。原檔不會被修改，已有的檔案也不會被覆蓋。
+
+`translate` 的其他選項：
+
+| 選項 | 說明 | 預設 |
+| --- | --- | --- |
+| `--glossary 詞彙表.csv` | 每行一個原文詞和譯文，例如 `register,暫存器`。範例在 [examples/glossary.csv](examples/glossary.csv) | 無 |
+| `--mode translated` | 只輸出譯文，不要左右對照 | `bilingual` |
+| `--source`、`--target` | 原文和目標語言：`en`、`zh-TW`、`zh-CN` | `en`、`zh-TW` |
+| `--model` | 伺服器上有好幾個模型時，指定要用哪一個 | 唯一的文字模型 |
+| `--url` | 改用其他 OpenAI 相容的伺服器。文件的文字會傳到那個伺服器 | `http://127.0.0.1:1234/v1` |
+| `--workers` | 同時送出幾個請求 | 4 |
+
+## 運作方式
+
+1. 讀取每個字的位置、字型和顏色。
+2. 分辨段落、標題、清單、表格、程式碼和圖片。
+3. 把要翻譯的段落交給模型，再檢查數字、名稱和格式。
+4. 只移除已翻好的原文，在同一個位置寫上譯文。
+5. 比對前後畫面，確認其他地方沒有改變。
+
+判斷靠的是文字位置、字型和線條，沒有針對特定廠商或文件的規則。完整的[判斷規則與限制](docs/rules.zh-TW.md)都有列出來。
+
+## 目前的限制
+
+- **沒有 OCR：** 掃描的 PDF 無法翻譯。
+- **不能接續：** 中途停止就要重新開始。頁數很多時，建議用 `--pages` 分批翻譯。
+- **沒有框線的表格：** 看得出是表格時整個保留原文，認不出來時會被當成一般文字翻譯。
+- **測試範圍：** 只在 Windows 11、Python 3.11 和上面那個模型測試過，使用六份 PDF（Raspberry Pi、ST、Injoinic）。
+- **語言：** 測試過英文翻繁體中文，以及一份簡體翻繁體的文件。其他組合可以執行，但沒有測試。
+- **報告：** 報告和標色圖上的說明只有中文。
+
+遇到排版錯誤時，歡迎開 issue，並附上頁碼和 `pdfglot inspect` 的結果。請不要上傳有保密限制的文件。
+
+## 開發
+
+```
+pip install -e .[dev]
+pytest
+ruff check .
+```
+
+程式架構在 [docs/architecture.md](docs/architecture.md)。請不要把原廠 PDF 加進專案，測試會自己產生小型 PDF。
+
+## 授權
+
+程式採用 [MIT](LICENSE)。內附的 Noto Sans TC 和 SC 字型採用 [SIL Open Font License](src/pdfglot/fonts/OFL.txt)。

@@ -1,0 +1,54 @@
+"""The languages PDFGlot can translate, and what is special about each of them."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+HAN = r"\u3400-\u9fff\uf900-\ufaff"
+
+
+@dataclass(frozen=True)
+class Language:
+    code: str
+    name: str  # English name, for the first prompt and for messages
+    prompt_name: str  # name in the Chinese prompts
+    han: bool  # written with Chinese characters
+    fonts: str  # font files in the folder "fonts"
+    # Unwanted words of a related language: pattern to replacement
+    words: dict[str, str] = field(default_factory=dict)
+
+
+LANGUAGES = {
+    language.code: language
+    for language in (
+        Language("en", "English", "英语", False, "NotoSansTC"),
+        Language(
+            "zh-TW",
+            "Traditional Chinese (Taiwan)",
+            "台灣繁體中文",
+            True,
+            "NotoSansTC",
+            # Words that models trained on Simplified Chinese use. Only words that cannot mean
+            # something else here; the patterns keep 文字節點, 室內存放 and 文字段落 as they are.
+            {
+                "寄存器": "暫存器",
+                "總線(?![長路])": "匯流排",
+                "(?<!文)字節(?!點)": "位元組",
+                "比特(?!幣)": "位元",
+                "(?<!文)字段(?!落)": "欄位",
+                "(?<!室)內存(?![放在])": "記憶體",
+                "軟件": "軟體",
+                "硬件": "硬體",
+                "默認": "預設",
+                "窗口": "視窗",
+                "數組": "陣列",
+                "線程": "執行緒",
+                "打印": "列印",
+            },
+        ),
+        Language("zh-CN", "Simplified Chinese", "简体中文", True, "NotoSansSC"),
+    )
+}
+
+# Pairs that were tried on real documents
+TESTED = {("en", "zh-TW"), ("zh-CN", "zh-TW")}

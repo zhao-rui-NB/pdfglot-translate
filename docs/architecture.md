@@ -1,0 +1,53 @@
+# Architecture
+
+PDFGlot edits the original PDF. It removes chosen letters from the drawing instructions
+and draws new text on top. Everything else keeps its original instructions.
+
+| Module | Work |
+| --- | --- |
+| `model.py` | Data shared by the steps |
+| `reader.py` | Text, position, font and colour of every glyph, and the instruction that draws it |
+| `analyze.py` | Paragraphs, headings and lists; finds sentences in table cells; marks code and figure text |
+| `translate.py` | Requests to the model, glossary, checks of tags, names and values |
+| `languages.py` | Languages with their fonts and wording, and which pairs were tested |
+| `layout.py` | Line breaking and font size for Chinese text |
+| `font.py` | Embeds the used part of Noto Sans TC or SC with fontTools |
+| `writer.py` | Removes glyphs, draws original and Chinese text, moves links, builds bilingual pages |
+| `check.py` | Compares the result with the original |
+| `report.py` | Report in Chinese |
+| `pipeline.py` | Runs the steps; a later window app can call it too |
+| `cli.py` | Command line |
+
+## Decisions
+
+**Two readers, paired.** pdfplumber gives text and metrics but not the drawing
+instruction. `reader.py` walks the content stream with pikepdf and pairs the two in
+drawing order. If the count or positions disagree, the page is left unchanged.
+
+**Removing keeps the spacing.** A removed letter becomes an equal movement, so the
+letters after it stay in place. Form objects are copied before editing because other
+pages may use them.
+
+**Whole runs.** Viewers round the position of each text instruction to pixels. Text is
+therefore drawn in the same runs as in the original, not letter by letter.
+
+**Invisible text stays.** Text can be covered, clipped or on a hidden layer. Redrawing it
+on top would reveal it. Each page is rendered with and without its text, and letters
+that make no difference are not touched.
+
+**Comparison.** Pages are rendered at two zoom levels. A difference counts only if it is
+visible at both, because rounding can move a letter by one pixel at a certain zoom.
+
+**Tags for styles.** Bold and coloured text is sent as `<b1>…</b1>`, code words and
+addresses as `<x1/>`, which the model cannot change. An answer with missing tags, names or
+values is requested again; if it still fails, the English stays and the report lists it.
+
+**Space.** Chinese text must fit the space of the original paragraph. It may shrink to 85 %;
+nothing else on the page moves.
+
+**Tables.** Each cell is judged by its own content, never by column titles. A cell with a
+sentence becomes a block of its own whose space is that cell. All other table text keeps its
+original instructions. If a cell border runs through text, the cells are not trusted.
+
+**Licences.** PyMuPDF is not used because of its AGPL licence. No code is copied from
+other translation tools.
