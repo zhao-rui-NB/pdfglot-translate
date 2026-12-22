@@ -311,7 +311,9 @@ class SettingsPanel(Panel):
         self._add(Paragraph(self, look, "介面大小"), 16)
         row = self._add(tk.Frame(self, background=c.side), 4)
         row.columnconfigure(1, weight=1)
-        for column, (text, step) in enumerate((("−", -1), (f"{preferences.zoom}%", 0), ("+", 1))):
+        for column, (text, step) in enumerate(
+            (("−", -1), (f"{app.interface_zoom()}%", 0), ("+", 1))
+        ):
             button = Button(row, look, text, lambda s=step: app.zoom_all(s))
             button.grid(row=0, column=column, sticky="ew", padx=px(4) if column == 1 else 0)
         hint = "也可以按 Ctrl 和 +、−，按 Ctrl 和 0 回到 100%。頁面用 Ctrl 和滾輪放大。"

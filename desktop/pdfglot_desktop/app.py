@@ -34,6 +34,7 @@ except ImportError:  # the app works without dropping files
     TkinterDnD = None
 
 SIZES = (70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 180, 200)  # percent, of the interface
+LEAST = 860, 480  # the smallest window, at 100 %
 POLL = 25  # milliseconds between two looks at the core and the renderer
 MODES = [("both", "左右對照"), ("translation", "只看譯文"), ("original", "只看原文")]
 
@@ -508,12 +509,26 @@ class App:
 
     def zoom_all(self, direction: int) -> None:
         """Make all letters, icons and controls larger or smaller. 0 goes back to 100 %."""
-        now = self.preferences.zoom
+        now = self.interface_zoom()
         steps = [z for z in SIZES if (z > now if direction > 0 else z < now)]
         new = 100 if direction == 0 else (steps or [now])[0 if direction > 0 else -1]
-        if new != now:
+        self.message = ""
+        if direction > 0 and new > self._largest_zoom():
+            self.message = "視窗要再大一點，介面才能繼續放大"
+        elif new != self.preferences.zoom:
             self._setting("zoom", new)
             self.root.after_idle(self.build)
+        self._show_status()
+
+    def interface_zoom(self) -> int:
+        """What the person chose, or less if this window is too small for it."""
+        return min(self.preferences.zoom, self._largest_zoom())
+
+    def _largest_zoom(self) -> int:
+        """With larger controls there would be no room left for the pages."""
+        window = self.root.winfo_width(), self.root.winfo_height()
+        room = min(have / (need * self.scale) for have, need in zip(window, LEAST, strict=True))
+        return max((z for z in SIZES if z <= 100 * room + 1), default=SIZES[0])
 
     def set_format(self, value: str) -> None:
         self._setting("bilingual", value == "both")
@@ -539,6 +554,7 @@ class App:
         x = (self.root.winfo_screenwidth() - width) // 2
         y = max((self.root.winfo_screenheight() - height) // 2 - 30, 0)
         self.root.geometry(f"{width}x{height}+{x}+{y}")
+        self.root.update_idletasks()
 
     def build(self) -> None:
         """Make everything again in the present colours and scale."""
@@ -546,10 +562,10 @@ class App:
         for child in self.root.winfo_children():
             child.destroy()
         self.viewer, self.editor = None, None
-        self.look = look = Look(self.root, self.is_dark, self.scale, self.preferences.zoom / 100)
+        self.look = look = Look(self.root, self.is_dark, self.scale, self.interface_zoom() / 100)
         c, px = look.colours, look.px
         self.root.configure(background=c.centre)
-        self.root.minsize(round(860 * self.scale), round(480 * self.scale))
+        self.root.minsize(*map(px, LEAST))
         screen.colour_title(self.root, look.dark)
 
         footer = tk.Frame(self.root, background=c.status)
@@ -731,6 +747,7 @@ class App:
             width, height = self._window_size()
             self.root.minsize(1, 1)
             self.root.geometry(f"{round(width * scale)}x{round(height * scale)}")
+            self.root.update_idletasks()
         self.scale = scale
         self.build()
 

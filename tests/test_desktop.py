@@ -147,11 +147,12 @@ def test_size_of_the_interface(app, make_pdf):
     small = app.look.text.metrics("linespace")
     app.zoom(1)
     page = app.viewer.percent
-    for _ in range(5):
+    for _ in range(12):
         app.zoom_all(1)
         app.root.update()
-    assert app.preferences.zoom == 150
-    assert app.look.text.metrics("linespace") > 1.3 * small
+    assert app.preferences.zoom > 100
+    assert app.look.text.metrics("linespace") > small
+    assert app.viewer.winfo_width() >= app.look.px(250)  # there is room for the pages
     assert app.viewer.percent == page  # the pages have their own size
     app.zoom_all(0)
     app.root.update()
