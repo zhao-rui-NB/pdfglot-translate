@@ -11,6 +11,7 @@ from time import monotonic
 from . import screen
 from .look import FOCUS, SIGN, Look, mix
 
+TIP_CHECK, TIP_TIME = 60, 4000  # milliseconds
 TURN = 1.1  # seconds for one turn of the ring
 MOVES = {"done": 0.45, "review": 0.4}  # signs that move once when they appear, in seconds
 
@@ -59,8 +60,11 @@ class Button(Rounded):
         colour: str | None = None,
         height: int = 36,
         padding: int = 14,
+        room: str = "",
     ):
+        """``room``: a text that must fit too, so that the button never changes its width."""
         c = look.colours
+        self.room = room
         self.text, self.command, self.primary, self.quiet = text, command, primary, quiet
         self.ink, self.font = colour or c.text, look.bold if primary else look.text
         self.enabled, self.over, self.down, self.ring = True, False, False, False
@@ -79,7 +83,7 @@ class Button(Rounded):
         follow_keyboard(self, lambda ring: self._change(ring=ring))
 
     def font_width(self, look: Look, text: str) -> int:
-        return self.font.measure(text) + 2 * self.padding
+        return max(map(self.font.measure, (text, self.room))) + 2 * self.padding
 
     def _change(self, **states: bool) -> None:
         for name, value in states.items():
@@ -212,6 +216,61 @@ class Segments(Rounded):
             ink = c.on_accent if on else c.text if name == self.over else mix(c.text, c.quiet, 0.5)
             middle = (left + right) // 2, height // 2
             self.create_text(*middle, text=self.names[name], font=look.text, fill=ink)
+
+
+class Slider(tk.Canvas):
+    """A handle on a line, from 0 to 1."""
+
+    def __init__(self, parent: tk.Misc, look: Look, command: Callable[[float], object]):
+        super().__init__(
+            parent, background=str(parent["background"]), width=look.px(120), height=look.px(32),
+            highlightthickness=0, cursor="hand2", takefocus=True,
+        )  # fmt: skip
+        self.look, self.command = look, command
+        self.value, self.over = 0.0, False
+        self.bind("<Configure>", lambda event: self.draw())
+        self.bind("<Button-1>", self._pull)
+        self.bind("<B1-Motion>", self._pull)
+        self.bind("<Enter>", lambda event: self._change(True))
+        self.bind("<Leave>", lambda event: self._change(False))
+        for key, step in (("<Left>", -0.04), ("<Right>", 0.04)):
+            self.bind(key, lambda event, s=step: self._set(self.value + s))
+
+    def _change(self, over: bool) -> None:
+        self.over = over
+        self.draw()
+
+    def _pull(self, event: tk.Event) -> None:
+        side = self.look.px(8)
+        self._set((event.x - side) / max(self.winfo_width() - 2 * side, 1))
+
+    def _set(self, value: float) -> None:
+        self.show(value)
+        self.command(self.value)
+
+    def show(self, value: float) -> None:
+        value = min(max(value, 0), 1)
+        if value != self.value:
+            self.value = value
+            self.draw()
+
+    def draw(self) -> None:
+        look, c, px = self.look, self.look.colours, self.look.px
+        side, middle, ground = px(8), self.winfo_height() // 2, str(self["background"])
+        length = self.winfo_width() - 2 * side
+        if length < 1:
+            return
+        x = side + round(length * self.value)
+        size, colour = px(14), mix(c.accent, "#ffffff", 0.15) if self.over else c.accent
+        self.pictures = [
+            look.rounded(length, px(4), c.edge, ground, radius=2),
+            look.rounded(max(x - side, 1), px(4), c.accent, ground, radius=2),
+            look.rounded(size, size, colour, ground, radius=7),
+        ]
+        self.delete("all")
+        for at, picture in ((side, self.pictures[0]), (side, self.pictures[1])):
+            self.create_image(at, middle, image=picture, anchor="w")
+        self.create_image(x, middle, image=self.pictures[2])
 
 
 class Field(Rounded):
@@ -425,6 +484,19 @@ class Tip:
         self.window.geometry(f"+{widget.winfo_rootx() + x}+{widget.winfo_rooty() + y}")
         self.window.update_idletasks()
         screen.round_corners(self.window)
+        self.timer = widget.after(TIP_CHECK, self._check, TIP_TIME // TIP_CHECK)
+
+    def _check(self, left: int) -> None:
+        """Do not rely on <Leave>: Windows does not always tell when the mouse is gone."""
+        widget = self.widget
+        x, y = widget.winfo_pointerx() - widget.winfo_rootx(), widget.winfo_pointery()
+        y -= widget.winfo_rooty()
+        inside = 0 <= x < widget.winfo_width() and 0 <= y < widget.winfo_height()
+        self.timer = None
+        if inside and left > 0:
+            self.timer = widget.after(TIP_CHECK, self._check, left - 1)
+        else:
+            self._hide()
 
     def _hide(self) -> None:
         if self.timer:
@@ -768,20 +840,35 @@ class TabBar(tk.Canvas):
         """How many tabs fit without getting narrower than they may."""
         return max((self.winfo_width() - self.look.px(40)) // self.look.px(120), 1)
 
-    def _width(self) -> int:
-        count = min(len(self.tabs), self._room())
-        room = (self.winfo_width() - self.look.px(40)) // max(count, 1)
-        return max(min(room, self.look.px(230)), self.look.px(80))
+    def _spans(self) -> dict[int, tuple[int, int]]:
+        """From where to where each visible tab goes: as wide as its name, if there is room."""
+        px, font = self.look.px, self.look.text
+        last = min(len(self.tabs), self.first + self._room())
+        needs = {
+            index: max(font.measure(self.tabs[index].path.name) + px(14 + 24 + 40), px(120))
+            for index in range(self.first, last)
+        }
+        room, widest = self.winfo_width() - px(40), 0
+        for done, need in enumerate(sorted(needs.values())):  # the long ones share what is left
+            widest = need
+            if need * (len(needs) - done) > room:
+                widest = room // (len(needs) - done)
+                break
+            room -= need
+        spans, x = {}, 0
+        for index, need in needs.items():
+            spans[index] = x, x + max(min(need, widest), px(80))
+            x = spans[index][1]
+        return spans
 
     def _at(self, x: int) -> tuple[int, bool]:
-        width = self._width()
-        index = self.first + x // width
-        if 0 <= index < min(len(self.tabs), self.first + self._room()):
-            return index, x % width >= width - self.look.px(32)
+        for index, (start, end) in self._spans().items():
+            if start <= x < end:
+                return index, x >= end - self.look.px(32)
         return -1, False
 
     def _is_more(self, x: int) -> bool:
-        start = min(len(self.tabs) - self.first, self._room()) * self._width()
+        start = max((end for _, end in self._spans().values()), default=0)
         return start <= x < start + self.look.px(40)
 
     def _press(self, event: tk.Event) -> None:
@@ -802,10 +889,12 @@ class TabBar(tk.Canvas):
         more = self._is_more(event.x)
         self["cursor"] = "hand2" if index >= 0 or more else ""
         self._hover((-2 if more else index, on_cross))
-        text = "開啟另一份 PDF" if more else ""
+        text, x = "開啟另一份 PDF" if more else "", event.x // self.look.px(40) * self.look.px(40)
         if index >= 0:
             text = "關閉" if on_cross else str(self.tabs[index].path)
-        self.tip.change(text, (event.x // self.look.px(40) * self.look.px(40), self.look.px(40)))
+            start, end = self._spans()[index]
+            x = end - self.look.px(32) if on_cross else start
+        self.tip.change(text, (x, self.look.px(40)))
 
     def _hover(self, over: tuple[int, bool]) -> None:
         if over != self.over:
@@ -817,15 +906,15 @@ class TabBar(tk.Canvas):
         self.delete("all")
         self.pictures = []
         self.first = min(max(self.first, 0), max(len(self.tabs) - self._room(), 0))
-        width, height, middle, x = self._width(), px(36), px(19), 0
+        height, middle, x = px(36), px(19), 0
 
         def put(where: int, picture: tk.PhotoImage) -> None:
             self.pictures.append(picture)
             self.create_image(where, middle, image=picture)
 
         moving = False
-        for index in range(self.first, min(len(self.tabs), self.first + self._room())):
-            tab = self.tabs[index]
+        for index, (x, end) in self._spans().items():
+            tab, width = self.tabs[index], end - x
             on, over = tab is self.current, index == self.over[0]
             ground = c.centre if on else c.hover if over else c.bar
             self.create_rectangle(x, 0, x + width, height, width=0, fill=ground)
@@ -845,7 +934,7 @@ class TabBar(tk.Canvas):
             ink = c.text if on else c.quiet
             name = shorten(tab.path.name, look.text, x + width - px(34) - left)
             self.create_text(left, middle, text=name, font=look.text, fill=ink, anchor="w")
-            x += width
+            x = end
         if self.over[0] == -2:
             put(x + px(20), look.rounded(px(28), px(28), c.hover, c.bar, radius=5))
         put(x + px(20), look.icon("plus", c.quiet, 20))

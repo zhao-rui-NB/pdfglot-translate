@@ -295,3 +295,75 @@ def test_several_documents(app, make_pdf, tmp_path):
     app.close(app.tab)
     app.close(app.tab)
     assert not app.tab.path and app.tabs == [app.tab]
+
+
+def test_pages_get_ready_while_nothing_happens(app, make_pdf, monkeypatch):
+    monkeypatch.setattr(app_module, "KEPT_PAGES", 6)
+    open_and_translate(app, make_pdf(*[PAGE] * 10, prepare=add_fonts))
+    tab = app.tab
+    app.go_to(1)
+    wait(app, lambda: {1, 2, 3, 4, 5} <= set(tab.pages))
+    assert max(app.viewer.visible()) < 5  # nobody has looked at that page yet
+    assert len(tab.pages) <= 6
+    app.go_to(10)  # far away: loaded when it is needed, and others are forgotten
+    wait(app, lambda: 10 in tab.pages)
+    assert len(tab.pages) <= 6
+
+
+def test_pages_are_shown_in_small_pieces(app, make_pdf):
+    open_and_translate(app, make_pdf(PAGE, prepare=add_fonts))
+    viewer = app.viewer
+    viewer.zoom_to(4)
+    wait(app, lambda: viewer.latest["translation", 1][3] == round(viewer.scale, 4))
+    wait(app, lambda: not viewer.tiler)
+    sizes = {(tile.width(), tile.height()) for tile in viewer.tiles.values()}
+    assert sizes and max(sizes) <= (512, 256)
+    whole = viewer._size(1)
+    assert len(viewer.tiles) * 512 * 256 < 2 * whole[0] * whole[1]  # only what is near
+
+
+def test_zoom_controls_stay_in_place(app, make_pdf):
+    app.root.geometry("1300x760")
+    open_and_translate(app, make_pdf(PAGE, prepare=add_fonts))
+    places = set()
+    for value in (0, 0.5, 1):
+        app.slider._set(value)
+        app.root.update()
+        places.add((app.percent.winfo_width(), app.slider.winfo_x()))
+        assert app.slider.value == pytest.approx(value, abs=0.01)
+    assert app.viewer.percent == 400 and len(places) == 1
+    app.zoom(-1)
+    assert app.viewer.percent == 300 and app.slider.value < 1
+
+
+def test_tabs_use_the_room_there_is(app, make_pdf, tmp_path):
+    app.root.geometry("1300x760")
+    source, name = make_pdf(PAGE, prepare=add_fonts), "a long name of a document"
+    for number in range(9):
+        path = tmp_path / f"{name} {number}.pdf"
+        with pikepdf.open(source) as pdf:
+            pdf.docinfo["/Title"] = str(number)
+            pdf.save(path)
+        app.open(path)
+        wait(app, lambda: app.tab.pages)
+        bar = app.tab_bar  # built again for each document
+        spans = bar._spans()
+        widths = {end - start for start, end in spans.values()}
+        if number == 0:
+            assert min(widths) > app.look.text.measure(path.name)  # the whole name
+            wide = min(widths)
+        assert max(end for _, end in spans.values()) <= bar.winfo_width()
+    assert max(widths) < wide
+
+
+def test_a_tip_goes_away_without_a_message(app, make_pdf, monkeypatch):
+    app.open(make_pdf(PAGE, prepare=add_fonts))
+    wait(app, lambda: app.tab.pages)
+    bar = app.tab_bar
+    mouse = [bar.winfo_rootx() + 20, bar.winfo_rooty() + 10]
+    monkeypatch.setattr(bar, "winfo_pointerx", lambda: mouse[0])
+    monkeypatch.setattr(bar, "winfo_pointery", lambda: mouse[1])
+    bar.tip.change("a path", (0, 40))
+    wait(app, lambda: bar.tip.window)
+    mouse[1] += 500  # gone, and Windows did not tell
+    wait(app, lambda: not bar.tip.window, seconds=0.5)

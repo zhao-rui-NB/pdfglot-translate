@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import sys
 import tkinter as tk
+from collections.abc import Iterator
+from math import log
 from multiprocessing.process import BaseProcess
 from pathlib import Path
 from queue import SimpleQueue
@@ -25,8 +27,8 @@ from .preferences import Preferences, data_folder
 from .render import Renderer
 from .sidebar import PANEL_CLASSES, IconBar, Panel
 from .tab import Tab
-from .viewer import JOINED, SIDES, PageData, Viewer
-from .widgets import Button, Progress, Segments, TabBar, line
+from .viewer import JOINED, LARGEST, SIDES, SMALLEST, PageData, Viewer
+from .widgets import Button, Progress, Segments, Slider, TabBar, line
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -35,6 +37,7 @@ except ImportError:  # the app works without dropping files
 
 SIZES = (70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 180, 200)  # percent, of the interface
 LEAST = 860, 480  # the smallest window, at 100 %
+AHEAD, KEPT_PAGES = 40, 120  # translated pages to prepare and to keep, about 150 KB each
 POLL = 25  # milliseconds between two looks at the core and the renderer
 MODES = [
     ("joined", "拼接對照"),
@@ -58,6 +61,7 @@ class App:
         self.editor: Editor | None = None
         self.checking: str | None = None
         self.rescaling: str | None = None
+        self.sliding: float | None = None  # zoom that the slider asks for
 
         self.root = self._make_root()
         self.root.title("PDFGlot")
@@ -133,13 +137,24 @@ class App:
 
     def _ask_for_pages(self) -> None:
         """One page at a time, so that scrolling does not fill the queue of the core."""
-        if self.tab.asked is None:
-            for number in self.viewer.visible():
-                if number not in self.tab.pages or number in self.tab.stale:
-                    self.tab.stale.discard(number)
-                    self.tab.asked = number
+        tab = self.tab
+        if tab.asked is None:
+            for number in (*self.viewer.visible(), *self._pages_ahead()):
+                if number not in tab.pages or number in tab.stale:
+                    tab.stale.discard(number)
+                    tab.asked = number
                     self.send("view", number)
                     break
+
+    def _pages_ahead(self) -> Iterator[int]:
+        """Translated pages that will be needed soon, while there is nothing else to do."""
+        tab, page = self.tab, self.tab.position.page
+        if tab.running or tab.exported is not None or self.viewer.pulling:
+            return
+        for step in range(1, AHEAD + 1):
+            for number in (page + step, page - step) if step <= AHEAD // 4 else (page + step,):
+                if number in tab.finished:
+                    yield number
 
     def on_gone(self, tab: Tab) -> None:
         tab.running = tab.pausing = False
@@ -275,8 +290,10 @@ class App:
             self.select(tab)
 
     def on_page(self, tab: Tab, number: int, data: bytes | None, views: list) -> None:
-        version = tab.pages[number].version + 1 if number in tab.pages else 1
-        tab.pages[number] = PageData(version, data, views)
+        tab.versions += 1
+        tab.pages[number] = PageData(tab.versions, data, views)
+        if len(tab.pages) > KEPT_PAGES:
+            del tab.pages[max(tab.pages, key=lambda other: abs(other - tab.position.page))]
         if tab.asked == number:
             tab.asked = None
         if tab is self.tab and self.viewer:
@@ -704,11 +721,23 @@ class App:
         zoom.pack(side="left", padx=px(12))
         for text, step in (("−", -1), ("", 0), ("+", 1)):
             button = Button(
-                zoom, look, text, lambda s=step: self.zoom(s), quiet=True, height=32, padding=9
-            )
+                zoom, look, text, lambda s=step: self.zoom(s), quiet=True, height=32, padding=9,
+                room="" if step else "400%",
+            )  # fmt: skip
             button.pack(side="left")
             if step == 0:
                 self.percent = button
+        self.slider = Slider(zoom, look, self._slide)
+        # The first thing to go when there is little room
+        head.bind(
+            "<Configure>",
+            lambda event: (
+                self.slider.pack(side="left")
+                if event.width > px(660)
+                else self.slider.pack_forget()
+            ),
+        )
+
         self.editor_holder = tk.Frame(self.centre, background=c.side, width=1)
         self.editor_holder.pack_propagate(False)
         self.editor_grip = self.columns.grip(self.centre, "right")
@@ -732,9 +761,22 @@ class App:
         if self.viewer:
             self.viewer.zoom(direction, at)
 
+    def _slide(self, value: float) -> None:
+        """The mouse sends more steps than can be drawn, so only the last one counts."""
+        if self.sliding is None:
+            self.root.after_idle(self._slide_now)
+        self.sliding = SMALLEST * (LARGEST / SMALLEST) ** value
+
+    def _slide_now(self) -> None:
+        zoom, self.sliding = self.sliding, None
+        if self.viewer and zoom:
+            self.viewer.zoom_to(zoom)
+
     def _moved(self) -> None:
         if self.viewer and self.percent:
             self.percent.say(f"{self.viewer.percent}%")
+            # Every step of the slider changes the size by the same share
+            self.slider.show(log(self.viewer.percent / 100 / SMALLEST, LARGEST / SMALLEST))
         if self.panel == "files" and self.current_panel:
             self.current_panel.moved()
 

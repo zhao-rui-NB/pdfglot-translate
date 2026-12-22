@@ -85,19 +85,25 @@ nothing else on the page moves.
 sentence becomes a block of its own whose space is that cell. All other table text keeps its
 original instructions. If a cell border runs through text, the cells are not trusted.
 
-**Desktop app.** Every open document has a second process for its PDF work, so the window never waits. If that
-process stops, the window starts a new one and opens the saved work again. Work is found by
-the content of the PDF, and each block by its text and place, so old work never lands on
-another block.
+**Desktop app.** Every open document has a second process for its PDF work, so the window
+never waits. If that process stops, the window starts a new one and opens the saved work
+again. Work is found by the content of the PDF, and each block by its text and place, so old
+work never lands on another block.
+
+**Smooth pages.** Tk takes a picture only in one piece, which stops the window for a tenth of a
+second if it is large. Pages are therefore shown in tiles, and no drawing spends more than about
+ten milliseconds on new ones. Until a page is sharp, or translated, the last picture of it is
+shown. While nothing else happens, translated pages near the current one are prepared. The
+window keeps a limited number of them and forgets those that are far away.
 
 **Export.** A page without a translation is copied as it is. Other pages are recognised again,
 in several processes if there are many. A recognised page refers to objects of the PDF, which
 travel between processes as their number in the file.
 
-**Monitors.** All sizes, also those of fonts, are pixels computed for the scale of the
-monitor and the size a person chose for the interface. When the window lands on a monitor with another
-scale, everything in it is built
-again from the state of the app. Nothing is stretched, so nothing drifts.
+**Monitors.** All sizes, also those of fonts, are pixels computed for the scale of the monitor
+and the size a person chose for the interface. When the window lands on a monitor with another
+scale, everything in it is built again from the state of the app. Nothing is stretched, so
+nothing drifts.
 
 **Licences.** PyMuPDF is not used because of its AGPL licence. No code is copied from
 other translation tools.

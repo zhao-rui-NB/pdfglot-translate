@@ -30,6 +30,7 @@ class Tab:
         self.work: Path | None = None  # file in which the work is saved
         self.frames: list[tuple[float, float, float, float]] = []
         self.pages: dict[int, PageData] = {}
+        self.versions = 0  # counts the changes of all pages
         self.position = Position(mode=mode)
         self.reviews: list[Review] = []
         self.finished: set[int] = set()

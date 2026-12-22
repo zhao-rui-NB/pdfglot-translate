@@ -9,9 +9,11 @@ from __future__ import annotations
 import tkinter as tk
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from math import ceil
 from pathlib import Path
+from time import perf_counter
 
 from PIL import Image, ImageTk
 
@@ -25,8 +27,13 @@ ORIGINAL, TRANSLATION = "original", "translation"
 JOINED, IN_STEP = "joined", "step"
 BOTH = ORIGINAL, TRANSLATION
 SIDES = {JOINED: BOTH, IN_STEP: BOTH, ORIGINAL: (ORIGINAL,), TRANSLATION: (TRANSLATION,)}
-ZOOMS = (0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0)
+ZOOMS = (0.25, 0.33, 0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0)
 POINT = 96 / 72  # pixels at 100 %
+SMALLEST, LARGEST = 0.25, 4.0  # zoom
+# Tk takes pictures only in one piece, and a large one stops the window for a tenth of a second.
+# So pages are shown in tiles, and only as many are made at a time as nobody notices.
+TILE = 512, 256
+BUDGET = 0.010  # seconds
 WIDEST = 900  # a page that fits the window does not get wider than this
 
 
@@ -67,14 +74,16 @@ class Viewer(tk.Frame):
         self.look, self.source, self.frames, self.pages = look, source, frames, pages
         self.position, self.marks, self.renderer = position, marks, renderer
         self.on_pick, self.on_move = on_pick, on_move
-        self.pictures: dict[tuple, ImageTk.PhotoImage] = {}
-        self.images: dict[tuple, Image.Image] = {}  # the same, to make them larger or smaller
-        self.latest: dict[tuple[str, int], tuple] = {}  # last picture of a page, until a new one
-        self.interim: dict[tuple[str, int], tuple[float, ImageTk.PhotoImage]] = {}
+        self.images: dict[tuple, Image.Image] = {}  # whole pages from the renderer
+        self.latest: dict[tuple[str, int], tuple] = {}  # last image of a page, until a new one
+        self.tiles: dict[tuple, ImageTk.PhotoImage] = {}
+        self.shown: dict[tuple, tuple] = {}  # last tile at a place, until a new one is made
+        self.tiler: str | None = None
         self.over: tuple[int, str] | None = None
         self.tops: list[int] = []
         self.canvases: list[tk.Canvas] = []
         self.resizing: str | None = None
+        self.pulling = False
         self.down = ScrollBar(self, look, self._yview, ground=look.colours.centre)
         self.across = ScrollBar(self, look, self._xview, True, look.colours.centre)
         self.down.grid(row=0, column=2, sticky="ns")
@@ -148,6 +157,9 @@ class Viewer(tk.Frame):
         if self.resizing:
             self.after_cancel(self.resizing)
             self.resizing = None
+        if self.tiler:
+            self.after_cancel(self.tiler)
+            self.tiler = None
         super().destroy()
 
     def arrange(self) -> None:
@@ -256,15 +268,21 @@ class Viewer(tk.Frame):
         """
         if not self.tops:
             return
-        now, before = self.percent / 100, self.scale
+        now = self.percent / 100
         if direction > 0:
-            self.position.zoom = next((z for z in ZOOMS if z > now * 1.01), ZOOMS[-1])
+            self.zoom_to(next((z for z in ZOOMS if z > now * 1.01), ZOOMS[-1]), at)
         elif direction < 0:
-            self.position.zoom = next((z for z in reversed(ZOOMS) if z < now * 0.99), ZOOMS[0])
+            self.zoom_to(next((z for z in reversed(ZOOMS) if z < now * 0.99), now), at)
         else:
             self.position.zoom = None
             self.arrange()
+
+    def zoom_to(self, zoom: float, at: tuple[int, int] | None = None) -> None:
+        if not self.tops:
             return
+        before = self.scale
+        # A page that fits into a small window may be smaller than the smallest zoom
+        self.position.zoom = min(max(zoom, min(SMALLEST, before)), LARGEST)
         x, y = at or (self.canvas.winfo_width() // 2, self.canvas.winfo_height() // 2)
         # The point on the page, in units of the PDF
         whole_x, whole_y = self.canvas.canvasx(x), self.canvas.canvasy(y)
@@ -335,6 +353,7 @@ class Viewer(tk.Frame):
 
     def _press(self, event: tk.Event) -> None:
         event.widget.focus_set()
+        self.pulling = True
         self.held = event.x, event.y, self.canvas.canvasx(0), self.canvas.canvasy(0)
         self.dragged = False
 
@@ -351,6 +370,7 @@ class Viewer(tk.Frame):
 
     def _release(self, event: tk.Event, choose: bool) -> None:
         """A press without a movement chooses a block."""
+        self.pulling = False
         event.widget["cursor"] = "hand2" if self.over else ""
         found = choose and not self.dragged and self._find(event)
         if found:
@@ -370,49 +390,109 @@ class Viewer(tk.Frame):
             return
         for canvas in self.canvases:
             canvas.delete("all")
+        self.deadline, self.late = perf_counter() + BUDGET, False
         jobs, visible = [], self.visible()
         for number in visible:
             for canvas in self.canvases:
                 self._draw_shadow(number, canvas)
             for side in self.sides:
                 self._draw_page(number, side, jobs)
-        for number in (max(visible) + 1, min(visible) - 1):  # the next ones, to be ready
-            if 1 <= number <= len(self.frames):
-                for side in self.sides:
-                    self._picture(number, side, jobs)
-        near = range(min(visible) - 2, max(visible) + 3)
-        for kept in (self.pictures, self.images):
-            for key in [key for key in kept if key[1] not in near]:
-                del kept[key]
+        small = max(self._size(visible[0])) < 2000
+        for step in (1, 2) if small else (1,):  # the next ones, to be ready
+            for number in (max(visible) + step, min(visible) - step):
+                if 1 <= number <= len(self.frames):
+                    for side in self.sides:
+                        self._image(number, side, jobs)
+        margin = 3 if small else 1
+        near = range(min(visible) - margin, max(visible) + margin + 1)
+        for key in [key for key in self.images if key[1] not in near]:
+            del self.images[key]
         self.renderer.want(jobs)
+        self._make_tiles_later(5 if self.late else 30)
 
-    def _picture(self, number: int, side: str, jobs: list[Job]) -> ImageTk.PhotoImage | None:
+    def _image(self, number: int, side: str, jobs: list[Job]) -> tuple | None:
+        """The key of the best image there is: the right one, or else the last one."""
         page = self.pages.get(number)
         translated = side == TRANSLATION and page and page.data
         kind, version = (TRANSLATION, page.version) if translated else (ORIGINAL, 0)
         key = kind, number, version, round(self.scale, 4), id(self.latest)  # of this viewer
-        if key in self.pictures:
+        if key in self.images:
             self.latest[side, number] = key
-            return self.pictures[key]
+            return key
         jobs.append(
             Job(key, page.data if translated else self.source, 0 if translated else number - 1,
                 self.scale)
         )  # fmt: skip
         old = self.latest.get((side, number))
-        if old and old[3] == key[3]:
-            return self.pictures.get(old)
-        return self._interim(number, side, old) if old in self.images else None
+        return old if old in self.images else None
 
-    def _interim(self, number: int, side: str, old: tuple) -> ImageTk.PhotoImage | None:
-        """The old picture in the new size, blurred but at once, until the sharp one is ready."""
-        size = self._size(number)
-        if max(size) > 2500:
-            return None
-        scale, picture = self.interim.get((side, number), (0, None))
-        if scale != self.scale:
-            picture = ImageTk.PhotoImage(self.images[old].resize(size), master=self)
-            self.interim[side, number] = self.scale, picture
-        return picture
+    def _places(self, number: int, side: str, more: int = 0) -> Iterator[tuple[int, int]]:
+        """Column and row of the tiles in the window, and ``more`` pixels above and below it."""
+        canvas, (width, height) = self._canvas(side), self._size(number)
+        left = canvas.canvasx(0) - self._left(number, side)
+        top = canvas.canvasy(0) - self.tops[number - 1] - self.label
+        right = min(left + canvas.winfo_width(), width)
+        bottom = min(top + canvas.winfo_height() + more, height)
+        left, top = max(left, 0), max(top - more, 0)
+        if left < right and top < bottom:
+            for row in range(int(top // TILE[1]), ceil(bottom / TILE[1])):
+                for column in range(int(left // TILE[0]), ceil(right / TILE[0])):
+                    yield column, row
+
+    def _tile(self, number: int, side: str, image: tuple, at: tuple[int, int]) -> tuple:
+        """The key of a tile, which is made if there is still time for it."""
+        key = image, round(self.scale, 4), at
+        place = side, number, round(self.scale, 4), at
+        if key not in self.tiles:
+            if perf_counter() > self.deadline:
+                self.late = True
+                return self.shown.get(place, key)
+            self.tiles[key] = ImageTk.PhotoImage(self._cut(number, image, at), master=self)
+        self.shown[place] = key
+        return key
+
+    def _cut(self, number: int, key: tuple, at: tuple[int, int]) -> Image.Image:
+        """Part of an image. One with another scale is stretched, until the sharp one is there."""
+        (width, height), image = self._size(number), self.images[key]
+        x0, y0 = at[0] * TILE[0], at[1] * TILE[1]
+        x1, y1 = min(x0 + TILE[0], width), min(y0 + TILE[1], height)
+        if key[3] == round(self.scale, 4):
+            return image.crop((x0, y0, x1, y1))
+        a, b = image.width / width, image.height / height
+        box = x0 * a, y0 * b, min(x1 * a, image.width), min(y1 * b, image.height)
+        return image.resize((x1 - x0, y1 - y0), Image.Resampling.BILINEAR, box)
+
+    def _make_tiles_later(self, wait: int) -> None:
+        if self.tiler:
+            self.after_cancel(self.tiler)
+        self.tiler = self.after(wait, self._make_tiles)
+
+    def _make_tiles(self) -> None:
+        """Finish what was too much for one drawing, then get ready above and below the window."""
+        self.tiler = None
+        if self.late:
+            self.draw()
+            return
+        more, wanted = self.canvas.winfo_height(), set()
+        self.deadline = perf_counter() + BUDGET / 2
+        for number in self.visible_near(more):
+            for side in self.sides:
+                image = self.latest.get((side, number))
+                if image in self.images:
+                    for at in self._places(number, side, more):
+                        wanted.add(self._tile(number, side, image, at))
+        if self.late:
+            self.late = False
+            self._make_tiles_later(10)
+        else:  # everything is there, so the rest can go
+            self.tiles = {key: tile for key, tile in self.tiles.items() if key in wanted}
+            self.shown = {place: key for place, key in self.shown.items() if key in wanted}
+
+    def visible_near(self, more: int) -> list[int]:
+        top, height = self.canvas.canvasy(0), self.canvas.winfo_height()
+        first = max(bisect_right(self.tops, top - more), 1)
+        last = max(bisect_right(self.tops, top + height + more), first)
+        return sorted(range(first, last + 1), key=lambda n: abs(n - self.position.page))
 
     def _draw_shadow(self, number: int, canvas: tk.Canvas) -> None:
         left, top = self._left(number), self.tops[number - 1] + self.label
@@ -436,9 +516,12 @@ class Viewer(tk.Frame):
                            font=look.text, fill=look.colours.quiet, anchor="w")  # fmt: skip
         top += self.label
         canvas.create_rectangle(left, top, left + width, top + height, width=0, fill="white")
-        picture = self._picture(number, side, jobs)
-        if picture:
-            canvas.create_image(left, top, image=picture, anchor="nw")
+        image = self._image(number, side, jobs)
+        for at in self._places(number, side) if image else ():
+            tile = self.tiles.get(self._tile(number, side, image, at))
+            if tile:
+                x, y = left + at[0] * TILE[0], top + at[1] * TILE[1]
+                canvas.create_image(x, y, image=tile, anchor="nw")
         if self.joined and side == TRANSLATION:
             canvas.create_line(left, top, left, top + height, fill="#d5d8dd")
         for view in page.views if page else ():
@@ -478,7 +561,6 @@ class Viewer(tk.Frame):
             key, picture = self.renderer.finished.get()
             if picture and key[-1] == id(self.latest):
                 self.images[key] = picture
-                self.pictures[key] = ImageTk.PhotoImage(picture, master=self)
                 new = True
         if new:
             self.draw()
