@@ -1,0 +1,295 @@
+"""An open PDF: recognise its pages, put translations on them and save the result."""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+import pdfplumber
+import pikepdf
+import pypdfium2 as pdfium
+from pikepdf import Array, Dictionary, Name
+from PIL import ImageChops
+
+from .analyze import analyze, in_margin, normalise
+from .check import SCALE, changed_outside, is_drawn, render
+from .font import Fonts
+from .geometry import rounded
+from .languages import Language
+from .layout import Placed, place
+from .markup import words_of
+from .model import Block, Box, Glyph, PageContent, PdfglotError, UnsupportedPage
+from .reader import read_page
+from .writer import Canvas, draw_placed, make_bilingual, move_links, remove
+
+NEIGHBOURS = 3  # pages before and after that are searched for running headers
+
+
+@dataclass
+class PageResult:
+    number: int
+    content: PageContent | None = None  # None for a page that stays as it is
+    blocks: list[Block] = field(default_factory=list)
+    placed: list[tuple[Block, Placed]] = field(default_factory=list)
+    skipped: str | None = None
+    # Whether anything changed outside of the translated blocks
+    damaged: bool = False
+    # Links removed because they lead to a page that is not part of the output
+    lost_links: int = 0
+
+
+@contextmanager
+def clear_errors() -> Iterator[None]:
+    try:
+        yield
+    except pikepdf.PasswordError as error:
+        raise PdfglotError("the file is password protected") from error
+    except pikepdf.PdfError as error:
+        raise PdfglotError(f"the file cannot be read as a PDF: {error}") from error
+
+
+class Document:
+    """The original file. Its pages are only changed for the time of writing a result."""
+
+    def __init__(self, source: Path):
+        if not source.is_file():
+            raise PdfglotError(f"file not found: {source}")
+        self.source = source
+        with clear_errors():
+            self.pdf = pikepdf.open(source)  # first, it gives clearer errors than pdfplumber
+        self.plumber = pdfplumber.open(source)
+        self.count = len(self.pdf.pages)
+        self._neighbours = _Neighbours(self.plumber)
+
+    def __enter__(self) -> Document:
+        return self
+
+    def __exit__(self, *error: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self.plumber.close()
+        self.pdf.close()
+
+    def recognise(self, number: int, language: Language, with_parts: bool = False) -> PageResult:
+        """Find the blocks of a page. ``with_parts`` also divides what stays as it is."""
+        result = PageResult(number)
+        plumber_page, page = self.plumber.pages[number - 1], self.pdf.pages[number - 1]
+        try:
+            content = read_page(plumber_page, page)
+            glyphs = visible_glyphs(plumber_page, page, content.glyphs)
+            repeated, vocabulary, images = self._neighbours.about(number)
+            result.blocks = analyze(
+                content, glyphs, plumber_page, repeated, vocabulary, language, images, with_parts
+            )
+            result.content = content
+        except UnsupportedPage as error:
+            result.skipped = str(error)
+        plumber_page.close()
+        return result
+
+    def write_page(self, result: PageResult, target: Path, fonts: Fonts) -> None:
+        """Save one translated page as a file of its own."""
+        with self._borrowed(), pikepdf.new() as single:
+            page = self.pdf.pages[result.number - 1]
+            put_translation(self.pdf, page, result, fonts)
+            fonts.finish(self.pdf)
+            single.pages.append(page)
+            single.save(target)
+
+    def write(self, results: list[PageResult], target: Path, fonts: Fonts, bilingual: bool) -> None:
+        """Save the pages in ``results``, and note in them what was lost or changed."""
+        pdf, numbers = self.pdf, [result.number for result in results]
+        with self._borrowed(), pikepdf.open(self.source) as original:
+            links = {}
+            for result in results:
+                page = pdf.pages[result.number - 1]
+                links[result.number] = [Dictionary(a) for a in page.obj.get("/Annots", [])]
+                put_translation(pdf, page, result, fonts)
+            fonts.finish(pdf)
+
+            # Check before the pages are put side by side
+            single = BytesIO()
+            pdf.save(single)
+            for result in results:
+                if result.content is not None:
+                    result.damaged = self._is_damaged(single.getvalue(), result)
+            if len(numbers) < len(pdf.pages):
+                kept = {pdf.pages[n - 1].obj.objgen for n in numbers}
+                for result in results:
+                    annotations = pdf.pages[result.number - 1].obj.get("/Annots", [])
+                    result.lost_links = sum(_leads_away(a, kept) for a in annotations)
+            if bilingual:
+                for number, before in links.items():
+                    make_bilingual(pdf.pages[number - 1], original.pages[number - 1], before, pdf)
+            save(pdf, target, numbers)
+
+    def _is_damaged(self, after: bytes, result: PageResult) -> bool:
+        boxes = [b.box for b, _ in result.placed] + [p.box for _, p in result.placed]
+        corner = self.plumber.pages[result.number - 1].cropbox[:2]
+        return changed_outside(self.source, after, result.number - 1, boxes, corner)
+
+    @contextmanager
+    def _borrowed(self) -> Iterator[None]:
+        """Undo all changes afterwards, so that the recognised pages can be written again.
+
+        The writer never changes an object of the file itself. It gives a page new objects.
+        """
+        root = dict(self.pdf.Root.items())
+        pages = [(page.obj, dict(page.obj.items())) for page in self.pdf.pages]
+        try:
+            yield
+        finally:
+            _put_back(self.pdf.Root, root)
+            if [page.obj.objgen for page in self.pdf.pages] != [obj.objgen for obj, _ in pages]:
+                del self.pdf.pages[:]
+                for obj, _ in pages:
+                    self.pdf.pages.append(pikepdf.Page(obj))
+            for obj, before in pages:
+                before.pop("/Parent", None)  # belongs to the page tree
+                _put_back(obj, before, "/Parent")
+
+
+def _put_back(obj: Any, before: dict[str, Any], *ignored: str) -> None:
+    for key in list(obj.keys()):
+        if key not in before and key not in ignored:
+            del obj[key]
+    for key, value in before.items():
+        obj[key] = value
+
+
+def visible_glyphs(plumber_page: Any, page: pikepdf.Page, glyphs: list[Glyph]) -> list[Glyph]:
+    """The glyphs that can be edited and really show up on the page.
+
+    Text can also be covered, cut off or drawn in the colour of its background. Drawing
+    it again on top would reveal it, so test on a copy what disappears without the text.
+    """
+    editable = [glyph for glyph in glyphs if glyph.editable]
+    images = []
+    with pikepdf.new() as copy:
+        copy.pages.append(page)
+        for gone in ([], editable):
+            remove(copy, copy.pages[0], gone)
+            data = BytesIO()
+            copy.save(data)
+            with pdfium.PdfDocument(data.getvalue()) as document:
+                images.append(render(document, 0))
+    change = ImageChops.difference(*images)
+    corner = plumber_page.cropbox[:2]
+    drawn = {glyph for glyph in editable if is_drawn(change, glyph, SCALE, corner)}
+    # Spaces are never drawn, so they follow the text they belong to
+    used = {(glyph.source.path, glyph.source.instruction) for glyph in drawn}
+    return [
+        glyph
+        for glyph in editable
+        if glyph in drawn
+        or (glyph.text.isspace() and (glyph.source.path, glyph.source.instruction) in used)
+    ]
+
+
+class _Neighbours:
+    """What the pages around a page say about running headers and hyphens."""
+
+    def __init__(self, plumber: Any):
+        self.plumber = plumber
+        self.cache: dict[int, tuple[set[str], set[str], set[Box]]] = {}
+
+    def _read(self, number: int) -> tuple[set[str], set[str], set[Box]]:
+        if number not in self.cache:
+            page = self.plumber.pages[number - 1]
+            height = float(page.height)
+            margin = {
+                normalise(line["text"])
+                for line in page.extract_text_lines(return_chars=False)
+                if in_margin((0, line["top"], 0, line["bottom"]), height)
+            }
+            pictures = (*page.images, *page.curves)
+            boxes = [(i["x0"], i["top"], i["x1"], i["bottom"]) for i in pictures]
+            images = {rounded(box) for box in boxes}
+            self.cache[number] = margin, words_of(page.extract_text() or ""), images
+        return self.cache[number]
+
+    def about(self, number: int) -> tuple[set[str], set[str], set[Box]]:
+        first = max(1, number - NEIGHBOURS)
+        last = min(len(self.plumber.pages), number + NEIGHBOURS)
+        for old in [n for n in self.cache if not first <= n <= last]:
+            del self.cache[old]
+        found = [self._read(n) for n in range(first, last + 1)]
+        texts = Counter(text for margin, _, _ in found for text in margin)
+        images = Counter(box for _, _, boxes in found for box in boxes)
+        return (
+            {text for text, n in texts.items() if n > 1},
+            set().union(*(words for _, words, _ in found)),
+            {box for box, n in images.items() if n > 1},
+        )
+
+
+def fit(block: Block, fonts: Fonts) -> Placed | None:
+    """Find the place for the translation of a block, or note in it why there is none."""
+    if not fonts.has("".join(text for text, _ in block.translation)):
+        block.problem = "字型缺少譯文裡的字"
+        return None
+    placed = place(block, fonts)
+    if placed is None:
+        block.problem = "譯文放不進原本的位置"
+    return placed
+
+
+def put_translation(pdf: pikepdf.Pdf, page: pikepdf.Page, result: PageResult, fonts: Fonts) -> None:
+    result.placed = []
+    if result.content is None:
+        return
+    for block in result.blocks:
+        if not block.keep and not block.problem:
+            placed = fit(block, fonts)
+            if placed:
+                result.placed.append((block, placed))
+    glyphs = [g for block, _ in result.placed for g in block.glyphs]
+    boxes = {
+        shape for block, _ in result.placed for span in block.spans.values() for shape in span.boxes
+    }
+    remove(pdf, page, glyphs, boxes)
+    canvas = Canvas(pdf, page, result.content)
+    draw_placed(canvas, [placed for _, placed in result.placed], fonts)
+    canvas.finish()
+    move_links(pdf, page, result.content, result.placed)
+
+
+def save(pdf: pikepdf.Pdf, target: Path, numbers: Iterable[int]) -> None:
+    """Save the chosen pages only."""
+    root, numbers = pdf.Root, set(numbers)
+    # The tags describe the English text and its old order
+    for key in ("/StructTreeRoot", "/MarkInfo"):
+        if key in root:
+            del root[key]
+    if len(numbers) < len(pdf.pages):
+        kept = [pdf.pages[n - 1].obj for n in sorted(numbers)]
+        ids = {page.objgen for page in kept}
+        for page in kept:
+            if "/Annots" in page:
+                page.Annots = Array([a for a in page.Annots if not _leads_away(a, ids)])
+        for key in ("/Outlines", "/PageLabels", "/OpenAction", "/Dests", "/Names"):
+            if key in root:
+                del root[key]
+        for index in reversed(range(len(pdf.pages))):
+            if index + 1 not in numbers:
+                del pdf.pages[index]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    pdf.remove_unreferenced_resources()
+    pdf.save(target)
+
+
+def _leads_away(annotation: Any, kept: set) -> bool:
+    """Whether a link goes to a page that is not part of the output."""
+    action = annotation.get("/A", {})
+    target = annotation.get("/Dest", action.get("/D"))
+    if target is None or action.get("/S", Name.GoTo) != Name.GoTo:
+        return False
+    if isinstance(target, Array) and len(target) and isinstance(target[0], Dictionary):
+        return target[0].objgen not in kept
+    return True  # named targets are not carried over to an excerpt

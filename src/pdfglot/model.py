@@ -179,6 +179,14 @@ class Block:
     # Result: text and the span it belongs to
     translation: list[tuple[str, Span]] = field(default_factory=list)
     problem: str | None = None
+    # Texts inside a kept table or drawing. They stay too, unless a person chooses otherwise
+    parts: list[Block] = field(default_factory=list)
+
+    @property
+    def can_translate(self) -> bool:
+        """Whether it can be translated if a person asks for it."""
+        never = (Keep.FORMULA, Keep.MARKER, Keep.UNREADABLE, Keep.PROGRAM)
+        return bool(self.source) and self.keep not in never
 
 
 # Words written in capitals to stress them. Other words in capitals are taken for names.

@@ -98,7 +98,9 @@ class _Page:
         vocabulary: set[str],
         source: Language,
         watermarks: set[Box],
+        with_parts: bool,
     ):
+        self.with_parts = with_parts
         self.source = source
         self.watermarks = watermarks
         self.content = content
@@ -238,12 +240,14 @@ class _Page:
                 # English names and terms are usual in Chinese, but not the other way round
                 least = 1 if self.source.han else 2
                 chosen = self.source.han or (descriptions and max(words) >= 3)
-                if chosen or any(is_sentence(b) for b in texts):
-                    for block, count in zip(texts, words, strict=True):
-                        if count >= least:
-                            block.kind, block.cell, block.centred = "cell", cell, centred
-                            self.blocks.append(block)
-                            table.lines = [x for x in table.lines if x not in block.lines]
+                chosen = chosen or any(is_sentence(b) for b in texts)
+                for block, count in zip(texts, words, strict=True):
+                    block.kind, block.cell, block.centred = "cell", cell, centred
+                    if chosen and count >= least:
+                        self.blocks.append(block)
+                        table.lines = [x for x in table.lines if x not in block.lines]
+                    elif self.with_parts and block.source:
+                        table.parts.append(block)
 
     def find_aligned_columns(self) -> None:
         """Rows with three or more separate parts are probably a table without lines."""
@@ -483,6 +487,20 @@ class _Page:
             block.keep = Keep.UNREADABLE
         return block
 
+    def divide(self) -> None:
+        """Find the parts of kept blocks that a person may want to have translated."""
+        frames = [s.bbox for s in self.content.shapes if not self._is_watermark(s.bbox)]
+        for block in self.blocks:
+            if block.keep in (Keep.FIGURE, Keep.COLUMNS, Keep.MARGIN):
+                for part in self.paragraphs(block.lines):
+                    around = [f for f in frames if all(within(line, f) for line in part.lines)]
+                    if around and block.keep == Keep.FIGURE:  # text in a drawn box
+                        part.cell = min(around, key=lambda f: (f[2] - f[0]) * (f[3] - f[1]))
+                        part.centred = is_centred([(line.box, part.cell) for line in part.lines])
+                    block.parts.append(part)
+            for part in block.parts:
+                part.keep = part.keep or block.keep
+
     def set_space(self) -> None:
         """How far a translation may extend without running into anything."""
         content = self.content
@@ -492,20 +510,29 @@ class _Page:
             for s in content.shapes
             if s not in self.chips and not (s.curved and self._is_watermark(s.bbox))
         ]
-        for block in self.blocks:
-            if block.keep:
+        for block in (*self.blocks, *(part for b in self.blocks for part in b.parts)):
+            if not block.can_translate:
                 continue
             first = next(g for g in block.glyphs if g.text.strip())
             left, top, right, bottom = first.bbox[0], *block.box[1:]
             if block.cell:
                 around = [block.cell]
-                others = [x.box for b in self.blocks if b is not block for x in b.lines]
+                others = [
+                    x.box
+                    for b in self.blocks
+                    if b is not block
+                    for x in b.lines
+                    if x not in block.lines
+                ]
                 inner = [b for b in others if centre_in(b, block.cell)]
             else:
                 around = [b for b in self.areas if within(block.lines[0], b)]
                 inner = [b for b in solid if b not in around] + [
-                    b.box for b in self.blocks if b is not block
+                    b.box for b in self.blocks if b is not block and block not in b.parts
                 ]
+                for whole in self.blocks:  # a part must not run into the others
+                    if block in whole.parts:
+                        inner += [x.box for x in whole.lines if x not in block.lines]
             for area in around:
                 right = max(right, area[2] - (left - area[0]))
             if not around:
@@ -538,12 +565,15 @@ def analyze(
     vocabulary: set[str],
     source: Language = LANGUAGES["en"],
     watermarks: set[Box] | None = None,
+    with_parts: bool = False,
 ) -> list[Block]:
     """Sort the visible glyphs of a page into blocks.
 
+    ``with_parts`` also divides kept tables and drawings, for a person who chooses by hand.
+
     ``watermarks`` are rounded boxes of images and curves that pages around this one have too.
     """
-    page = _Page(content, glyphs, vocabulary, source, watermarks or set())
+    page = _Page(content, glyphs, vocabulary, source, watermarks or set(), with_parts)
     page.find_margins(repeated)
     page.find_backgrounds()
     page.find_tables(plumber_page)
@@ -552,6 +582,8 @@ def analyze(
     page.find_contents()
     page.find_aligned_columns()
     page.blocks += page.paragraphs(page.lines)
+    if with_parts:
+        page.divide()
     page.set_space()
     turned = [g for g in glyphs if not g.upright and g.text.strip()]
     if turned:

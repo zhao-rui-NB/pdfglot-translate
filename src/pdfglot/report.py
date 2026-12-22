@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from .pipeline import PageResult
+from .document import PageResult
 
 
 def make_report(

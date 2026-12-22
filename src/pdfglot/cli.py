@@ -10,9 +10,10 @@ from pathlib import Path
 
 from . import __version__
 from .client import KEY_VARIABLE, check_key, is_exposed
+from .document import PageResult
 from .languages import LANGUAGES, TESTED
 from .model import Keep, PdfglotError
-from .pipeline import PageResult, inspect, roundtrip, translate
+from .pipeline import inspect, roundtrip, translate
 from .progress import progress_path
 from .report import make_report
 from .translate import Settings, load_glossary
