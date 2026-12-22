@@ -1,4 +1,9 @@
-# PDFGlot
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-zh-dark.svg">
+    <img src="docs/images/readme-zh-light.svg" alt="PDFGlot" width="640">
+  </picture>
+</h1>
 
 用自己電腦上的 AI 模型，把英文 PDF datasheet 和技術文件翻成繁體中文，並保留原本的排版。
 
@@ -9,6 +14,27 @@
 這是用 [examples/demo.pdf](examples/demo.pdf) 實際翻譯的結果，沒有人工修改。小型模型仍會出錯：圖中 RATE 說明的「較高的電壓」，原文其實是「較高的測量頻率」。
 
 > **早期版本。** 重要的數值和規格，請一定要對照原文。
+
+## 翻譯前後對照
+
+左邊是原文，右邊是譯文。以下都是用自己電腦上的 `hy-mt3-1.8b` 模型實際翻譯的結果，沒有人工修改。頁面由[程式](examples/make_samples.py)產生，內容是虛構的。
+
+**暫存器表格：** 只翻譯說明，位元、名稱和數值不動。
+
+![暫存器表格的原文和譯文](docs/images/sample-registers.png)
+
+**句子裡的程式碼：** 灰底、粗體和連結跟著句子移到正確的位置。
+
+![內文的原文和譯文](docs/images/sample-text.png)
+
+<details>
+<summary>更多：雙欄論文、程式碼區塊</summary>
+
+![雙欄論文的原文和譯文](docs/images/sample-paper.png)
+
+![程式碼區塊的原文和譯文](docs/images/sample-code.png)
+
+</details>
 
 ## 特色
 
@@ -134,7 +160,7 @@ pdfglot translate 檔案.pdf --url https://服務的網址/v1 --model 模型名�
 
 - **沒有 OCR：** 掃描的 PDF 無法翻譯。
 - **沒有框線的表格：** 看得出是表格時整個保留原文，認不出來時會被當成一般文字翻譯。
-- **測試範圍：** 只在 Windows 11、Python 3.11 和上面那個模型測試過，使用六份 PDF（Raspberry Pi、ST、Injoinic），最長的一份有 615 頁。
+- **測試範圍：** 只在 Windows 11、Python 3.11 和上面那個模型測試過，使用 36 份 PDF，來自 20 多個品牌。其中 30 份主要檢查文字辨識（每份最多 80 頁），沒有全部翻譯過。
 - **雲端服務：** 金鑰和自動重試只用模擬的伺服器測試過，還沒有連過真正的雲端服務。
 - **語言：** 測試過英文翻繁體中文，以及一份簡體翻繁體的文件。其他組合可以執行，但沒有測試。
 - **報告：** 報告和標色圖上的說明只有中文。
@@ -157,7 +183,9 @@ ruff check .
 python examples/make_samples.py 300 long.pdf
 ```
 
-它會輪流使用 7 種排版：封面和目錄、文章、兩欄論文、暫存器表格、程式碼、方塊圖和電氣特性表、橫向表格。每頁的句子和數字都不同，內容全是虛構的，可以自由分享。這些頁面只用 PDF 內建的字型，比真實文件單純，所以發布前仍要用真實的 PDF 抽查。
+README 的對照圖也是用這些頁面做的，做法寫在 [examples/make_pictures.py](examples/make_pictures.py)。
+
+產生的文件會輪流使用 7 種排版：封面和目錄、文章、兩欄論文、暫存器表格、程式碼、方塊圖和電氣特性表、橫向表格。每頁的句子和數字都不同，內容全是虛構的，可以自由分享。這些頁面只用 PDF 內建的字型，比真實文件單純，所以發布前仍要用真實的 PDF 抽查。
 
 ## 授權
 

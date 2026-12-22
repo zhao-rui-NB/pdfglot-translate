@@ -103,6 +103,11 @@ def article(w: Writer) -> Sheet:
         f"Call `init_{w.number}()` before you use the device. The **{w.random.choice(SIGNALS)}** "
         f"signal shows when it is ready, see [chapter {w.number + 1}] for details. {w.sentence()}",
     )  # fmt: skip
+    y = sheet.paragraph(
+        LEFT, y, ROOM,
+        f"Set `MODE_{w.number}` to `0x{w.random.randint(16, 255):02x}` and then read "
+        f"`STATUS_{w.number}` until the value changes. {w.sentence()}",
+    )  # fmt: skip
     y = sheet.heading(LEFT, y - 8, f"{w.number}.1 Before you start", 12)
     for _ in range(4):
         y = sheet.bullet(LEFT + 8, y, ROOM - 8, w.sentence())

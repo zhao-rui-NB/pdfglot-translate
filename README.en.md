@@ -1,4 +1,9 @@
-# PDFGlot
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-en-dark.svg">
+    <img src="docs/images/readme-en-light.svg" alt="PDFGlot" width="640">
+  </picture>
+</h1>
 
 [繁體中文](README.md)
 
@@ -6,6 +11,22 @@ PDFGlot translates English PDF datasheets and technical documents into Tradition
 with a model on your own computer, and keeps the original layout.
 
 ![The English page on the left and the translated page on the right](docs/images/demo.png)
+
+These are real results of the local model `hy-mt3-1.8b`, not corrected by hand. The pages are
+[generated](examples/make_samples.py) and their content is invented.
+
+![A register table: only the descriptions are translated](docs/images/sample-registers.png)
+
+![Running text: code on grey, bold names and links keep their place](docs/images/sample-text.png)
+
+<details>
+<summary>More: a paper with two columns, blocks of code</summary>
+
+![A paper with two columns](docs/images/sample-paper.png)
+
+![Blocks of code](docs/images/sample-code.png)
+
+</details>
 
 > **Early version.** Always check important values against the original.
 

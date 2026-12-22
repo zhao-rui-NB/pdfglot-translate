@@ -68,8 +68,8 @@ class Sheet:
     ) -> float:
         """Break the text into lines. Returns the height for what comes next.
 
-        ``**bold**``, ```code``` and ``[link]`` are allowed inside. With ``pieces`` the letters
-        are placed in small groups, as typesetting programs do.
+        ``**bold**``, ```code``` on grey and ``[link]`` are allowed inside. With ``pieces`` the
+        letters are placed in small groups, as typesetting programs do.
         """
         self.sentences.append(re.sub(r"`.+?` |\*\*[A-Z]+\*\* |[*\[\]]", "", words))
         for runs in self._lines(words, room, size):
@@ -127,6 +127,11 @@ class Sheet:
         return lines
 
     def _runs(self, x: float, y: float, runs: list[Run], size: float, pieces: bool) -> None:
+        left = x
+        for font, _, words in runs:
+            if font == CODE:
+                self.box(left - 2, y - 3, width(words.rstrip(), size, font) + 4, size + 3.5, GREY)
+            left += width(words, size, font)
         self.out.append(f"BT {x} {y} Td")
         for font, color, words in runs:
             shown = f"({escaped(words)}) Tj"
