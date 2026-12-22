@@ -330,7 +330,10 @@ class _Page:
             and not self._is_watermark(s.bbox)
             and not is_white(s)
         ]
-        for group in clusters(fills, 1):
+        # Boxes behind words can touch each other or lie on the background of a note
+        words = [s for s in fills if self._chip([s], s.bbox, beside_text=True)]
+        self.chips += words
+        for group in clusters([s for s in fills if s not in words], 1):
             box = union(s.bbox for s in group)
             chip = self._chip(group, box)
             if chip:
@@ -344,7 +347,7 @@ class _Page:
             if mono_share(lines) > 0.85:
                 self.take("code", "程式碼或終端輸出", box, lines)
 
-    def _chip(self, group: list[Shape], box: Box) -> Shape | None:
+    def _chip(self, group: list[Shape], box: Box, beside_text: bool = False) -> Shape | None:
         if len(group) != 1 or group[0].paint.pattern:
             return None
         for line in self.lines:
@@ -352,6 +355,8 @@ class _Page:
                 continue
             ink = [g for g in line.glyphs if g.text.strip() and centre_in(g.bbox, box)]
             if ink:
+                if beside_text and len(ink) == sum(bool(g.text.strip()) for g in line.glyphs):
+                    return None  # it could be the background of a whole line
                 text = union(g.bbox for g in ink)
                 tight = text[0] - box[0] < 0.6 * line.size and box[2] - text[2] < 0.6 * line.size
                 return group[0] if tight else None

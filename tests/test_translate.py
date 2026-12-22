@@ -351,3 +351,34 @@ def test_clear_errors_instead_of_a_traceback(make_pdf, tmp_path, capsys):
 def test_scanned_pages_are_mentioned(make_pdf, tmp_path, capsys):
     assert main(["inspect", str(make_pdf("")), "-o", str(tmp_path / "o.pdf")]) == 0
     assert "scanned" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("source", "answer", "ok"),
+    [
+        ("There is a 2-wire interface.", "這裡有雙線介面。", True),
+        ("There are 2 wires.", "這裡有線。", False),
+        ("Uses a 1st-order filter.", "使用一階濾波器。", True),
+        ("02 July 2026", "2026 年 7 月 2 日", True),
+        ("Address 02 is free.", "位址 2 是空的。", False),
+        ("At most 64bytes are sent.", "最多傳送 64 位元組。", True),
+        ("Increments upon each hit.", "每次命中時增加 1 次。", True),
+        ("Increments upon each hit.", "每次命中時增加 7 次。", False),
+        ("This clears the shift counter to zero.", "這會 clears the shift counter to 零。", False),
+    ],
+)
+def test_other_forms_of_numbers(source, answer, ok):
+    assert (find_problem(source, answer) is None) == ok
+
+
+def test_boxes_behind_words_in_a_note_move_with_the_words(make_pdf, tmp_path, server):
+    """Two touching boxes on the background of a note."""
+    page = """
+0.95 g 10 80 280 60 re f 0.8 g 82 108 14 10 re f 96 108 14 10 re f 0 g
+BT /F1 9 Tf 20 110 Td (Please use the) Tj /F3 7 Tf 63 0 Td (SDA) Tj 14 0 Td (SCL) Tj
+/F1 9 Tf 15 0 Td (signals with some care.) Tj ET
+"""
+    source, target = make_pdf(page, prepare=add_fonts), tmp_path / "out.pdf"
+    [result] = translate(source, target, settings=server.settings, bilingual=False)
+    [block] = [b for b in result.blocks if not b.keep]
+    assert sum(len(span.boxes) for span in block.spans.values()) == 2

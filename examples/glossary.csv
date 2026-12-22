@@ -6,3 +6,5 @@ pull-up resistor,上拉電阻
 duty cycle,工作週期
 bus,匯流排
 bit,位元
+slave,從機
+interrupt force,強制中斷

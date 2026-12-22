@@ -27,7 +27,7 @@ FIXED = re.compile(r"[A-Za-z0-9_]+(?:[.\-/][A-Za-z0-9_]+)*")
 HEADLINE = re.compile(
     r"(?<![\w-])(?=(?:[A-Z]+ )*[A-Z]{5,}(?![\w-]))(?:[A-Z]{2,} )+[A-Z]{2,}(?![\w-])"
 )
-UNITS = re.compile(r"[\d.]+(?:mm|cm|m|s|ms|us|µs|ns|Hz|kHz|MHz|V|mV|A|mA|W)")
+UNITS = re.compile(r"[\d.]+(?:mm|cm|m|s|ms|us|µs|ns|Hz|kHz|MHz|V|mV|A|mA|W|[Bb]its?|[Bb]ytes?)")
 NUMBER_WORDS = re.compile(
     r"\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half|quarter|tenth|"
     r"first|second|third|once|twice|both|single|double|dual|hundred|thousand|million|"
@@ -35,6 +35,8 @@ NUMBER_WORDS = re.compile(
     r"[一二两兩三四五六七八九十百千半]",
     re.I,
 )
+ENGLISH_WORDS = re.compile(r"\b(?:[a-z]{2,} ){3,}[a-z]{2,}\b")  # part of a sentence
+NUMERALS = {"1": "一", "2": "二兩雙", "3": "三", "4": "四", "5": "五", "6": "六", "8": "八"}
 PROMPT = (
     "Translate the following segment into {name}, without additional explanation.{hint}\n\n{text}"
 )
@@ -117,7 +119,7 @@ class Translator:
         problem = fallback = None
         plain = TAG.sub("", source)
         target, chinese = self.settings.target, bool(re.search(f"[{HAN}]", plain))
-        if not chinese and all(re.search(r"\d", word) for word in plain.split()):
+        if not chinese and all(re.search(r"\d|\w_\w", word) for word in plain.split()):
             return source, None  # only names such as GPIO24
         hint = TAG_HINT if TAG.search(source) else ""
         glossary = {
@@ -145,7 +147,9 @@ class Translator:
             answer = tidy(self.ask(question), source, target)
             answer = use_local_words(answer, self.settings.glossary.values(), target)
             reason = find_problem(source, answer, target)
-            if prompt is style.with_context and len(answer) > len(source) + 4:
+            # Chinese is much shorter than other languages
+            most = len(source) + 4 if chinese or not target.han else 0.8 * len(source) + 2
+            if prompt is style.with_context and len(answer) > most:
                 reason = "譯文混入了下一段的內容"
             if reason is None and not self.can_draw(TAG.sub("", answer)):
                 reason = "字型缺少譯文裡的字"
@@ -318,9 +322,17 @@ def contains(text: str, part: str) -> bool:
         pattern = re.sub(r"(?<=\d)(?=[A-Za-z])", r"\\s?", part.replace(".", r"\."))
     if UNITS.fullmatch(part):  # "50ms" may become "50 毫秒"
         number = re.escape(re.match(r"[\d.]+", part)[0])
-        if re.search(rf"(?<![\w.]){number}\s?(?=[毫微奈公千兆秒赫伏安瓦])", text):
+        if re.search(rf"(?<![\w.]){number}\s?(?=[毫微奈公千兆秒赫伏安瓦位字比])", text):
             return True
     return bool(re.search(rf"(?<![A-Za-z0-9_])(?<!\d\.){pattern}(?![A-Za-z0-9_]|\.\d)", text))
+
+
+def in_other_form(source: str, answer: str, part: str) -> bool:
+    """Whether a number is written differently: "2-wire" as 雙線, "02 July" as 7 月 2 日."""
+    if re.search(rf"\b{re.escape(part)}(?:st|nd|rd|th|-[a-z]+)\b", source):
+        return any(letter in answer for letter in NUMERALS.get(part, ""))
+    date = re.fullmatch(r"0\d", part) and re.search(rf"\b{part} [A-Z][a-z]+ \d{{4}}\b", source)
+    return bool(date) and contains(answer, part[1])
 
 
 def wrong_letters(text: str, target: Language) -> str:
@@ -363,15 +375,24 @@ def find_problem(source: str, answer: str, target: Language = LANGUAGES["zh-TW"]
         else:
             opened = tag[1:-1]
     plain = TAG.sub(" ", answer).replace("I/O", "IO")
-    missing = [part for part in dict.fromkeys(fixed_parts(source)) if not contains(plain, part)]
+    missing = [
+        part
+        for part in dict.fromkeys(fixed_parts(source))
+        if not contains(plain, part) and not in_other_form(source, plain, part)
+    ]
     if missing:
         return f"譯文少了 {'、'.join(missing)}"
     if not NUMBER_WORDS.search(source) and not re.search(
         "[一二两兩三四五六七八九十百千半]", source
     ):
         old, new = (set(re.findall(r"\d+", TAG.sub(" ", t))) for t in (source, answer))
-        if new - old:
+        counted = re.search(r"\b(?:an?|each|every|per)\b", source) and re.search(
+            r"(?<!\d)1\s?[個次種條項位組]", plain
+        )
+        if new - old - ({"1"} if counted else set()):
             return f"譯文多了數字 {'、'.join(sorted(new - old))}"
+    if target.han and any(words in source for words in ENGLISH_WORDS.findall(plain)):
+        return "只翻譯了一部分"
     longest = 8 if chinese and not target.han else 3  # Chinese needs fewer letters
     if len(TAG.sub("", answer)) > longest * len(TAG.sub("", source)) + 20:
         return "譯文長度異常"
