@@ -6,13 +6,21 @@ import re
 from collections import Counter
 
 from .geometry import centre_in
-from .languages import HAN, is_han
-from .lines import PRIVATE, SENTENCE
+from .languages import HAN, has_han, is_han
+from .lines import PRIVATE, SENTENCE, is_raised
 from .model import STRESSED, Block, Glyph, Line, Link, Shape, Span
 
 ADDRESS = re.compile(r"(?:https?://|www\.)\S+|\S+@\S+\.\w+")
 # A name such as SIGNED or FIFO_EN, also with small letters elsewhere in the text
 NAME = re.compile(r"[A-Z][A-Z0-9_]*[A-Z0-9]")
+
+# A name with its sign, such as "Raspberry Pi®" or "Cortex®-M0+"
+SIGNED = r"(?:[A-Z][\w.&+-]* )?[\w.&+/-]*\w ?[®™℠](?:[-‑–][\w+.]*\w\+?)?"
+SIGNED_NAMES = re.compile(rf"{SIGNED}(?: {SIGNED})*")
+NOT_A_NAME = re.compile(
+    r"(?:\w+ing|all|each|every|see|use|both|other|some|any|new|only|most|your|our|its|no) ", re.I
+)
+COPYRIGHT = re.compile(r"\W*(?:©|\(c\)|copyright\b.*?(?:©|\(c\)|\b(?:19|20)\d\d\b))", re.I)
 
 
 def words_of(text: str) -> set[str]:
@@ -49,12 +57,68 @@ def join_lines(lines: list[Line], vocabulary: set[str]) -> list[tuple[str, Glyph
     return pieces
 
 
+def signed_names(text: str) -> list[tuple[int, int]]:
+    """Where names with a trademark sign start and end."""
+    found = []
+    for match in SIGNED_NAMES.finditer(text):
+        start, first = match.start(), match[0].split(" ")[0]
+        if " " in match[0] and (NOT_A_NAME.match(match[0]) or SENTENCE.fullmatch(first)):
+            start += len(first) + 1
+        found.append((start, match.end()))
+    return found
+
+
+def is_notice(text: str) -> bool:
+    """Whether it is only a short line about rights, or only a name with its sign."""
+    if COPYRIGHT.match(text):
+        return len(text.split()) <= 15
+    names = signed_names(text)
+    for start, end in reversed(names):
+        text = text[:start] + text[end:]
+    return bool(names) and not has_words(text)
+
+
+def fixed_parts(pieces: list[tuple[str, Glyph | None]]) -> dict[int, int]:
+    """Pieces that look right only as they are, each with the number of its part.
+
+    These are names with a trademark sign, and superscripts together with what they belong to:
+    I²C, 10⁻⁶ or mm². After an ordinary word they are notes, and the word is translated.
+    """
+    text, owner = "", []
+    for index, (part, _) in enumerate(pieces):
+        text += part
+        owner += [index] * len(part)
+    ranges = signed_names(text)
+    for word in re.finditer(r"\S+", text):
+        spots = range(*word.span())
+        raised = [i for i in spots if (g := pieces[owner[i]][1]) and is_raised(g)]
+        letters = "".join(text[i] for i in raised)
+        if not re.search(r"\w", letters) or letters.lower() in ("st", "nd", "rd", "th"):
+            continue
+        first, last = raised[0], raised[-1] + 1
+        before = text[word.start() : first].lstrip("([{\"'“‘")
+        note = not re.fullmatch(r"\w", letters[0]) or not re.search(r"\w$", before)
+        if not note and not re.fullmatch(r"[A-Za-z]?[a-z]{3,}", before) and not has_han(before):
+            first -= len(before)
+            last += len(re.match(r"(?:[\w-]*\w)?", text[last : word.end()])[0])
+        ranges.append((first, last))
+    found: dict[int, int] = {}
+    for number, (start, end) in enumerate(ranges):
+        for i in range(start, end):
+            found.setdefault(owner[i], number)
+    return found
+
+
 def make_markup(
     block: Block, pieces: list[tuple[str, Glyph | None]], chips: list[Shape], links: list[Link]
 ) -> None:
     """Turn styled text into plain text with short tags that a model can keep."""
 
-    def look(glyph: Glyph) -> tuple:
+    fixed = fixed_parts(pieces)
+
+    def look(index: int, glyph: Glyph) -> tuple:
+        if index in fixed:
+            return True, False, "", False, None, fixed[index]  # in one piece, whatever its styles
         chip = next((c for c in chips if centre_in(glyph.bbox, c.bbox)), None)
         link = next((x for x in links if centre_in(glyph.bbox, x.bbox)), None)
         colour = str(glyph.paint.fill)
@@ -62,15 +126,15 @@ def make_markup(
         target = str(link.annotation.get("/A") or link.annotation.get("/Dest")) if link else None
         # Signs without a meaning cannot be written with another font
         original = glyph.mono or bool(re.match(f"[{PRIVATE}]", glyph.text))
-        return original, glyph.bold, colour, chip is not None, target
+        return original, glyph.bold, colour, chip is not None, target, None
 
     runs: list[tuple[tuple, list[tuple[str, Glyph | None]]]] = []
-    for text, glyph in pieces:
+    for index, (text, glyph) in enumerate(pieces):
         if not text.strip() or glyph is None:
             if runs:
                 runs[-1][1].append((text, glyph))
             continue
-        key = look(glyph)
+        key = look(index, glyph)
         if runs and runs[-1][0] == key:
             runs[-1][1].append((text, glyph))
         else:
@@ -88,6 +152,7 @@ def make_markup(
     block.glyphs = [g for _, g in pieces if g]
     mixed = re.search(rf"[a-z]{{2}}|[{HAN}]", "".join(t for t, _ in pieces))
     out = []
+    first = None
     for key, run in runs:
         text = "".join(t for t, _ in run)
         space = " " if text.endswith(" ") else ""
@@ -100,6 +165,7 @@ def make_markup(
             protected = True  # bold or coloured, so it is a field or register, not a word
         span = Span(ink, text, protected, key[1], ink[0].paint, link)
         span.boxes = [c for c in chips if any(centre_in(g.bbox, c.bbox) for g in ink)]
+        first = first or span
         if key == normal or (not protected and not re.search(r"\w", text)):
             if block.base is None and key == normal:
                 block.base = span
@@ -109,7 +175,7 @@ def make_markup(
         block.spans[name] = span
         out.append((f"<{name}/>" if protected else f"<{name}>{text}</{name}>") + space)
     if block.base is None:
-        block.base = next(iter(block.spans.values()))
+        block.base = next(iter(block.spans.values()), first)
     block.source = "".join(out).strip()
 
 

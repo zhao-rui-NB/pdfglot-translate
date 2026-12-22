@@ -222,7 +222,9 @@ def _set(
             x += unit.before
             if unit.glyph:
                 shift = unit.glyph.bbox[0] - unit.glyph.origin[0]
-                placed.glyphs.append(GlyphItem(unit.glyph, x - shift * scale, y, scale))
+                placed.glyphs.append(
+                    GlyphItem(unit.glyph, x - shift * scale, y - unit.glyph.rise * scale, scale)
+                )
                 run = None
             elif run and owner is unit.span:
                 run.text += unit.char

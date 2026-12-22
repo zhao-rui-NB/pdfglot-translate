@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -17,19 +18,22 @@ import pypdfium2 as pdfium
 from pikepdf import Array, Dictionary, Name
 from PIL import ImageChops
 
-from .analyze import analyze, in_margin, normalise
+from .analyze import NEAR_MARGIN, analyze, in_margin, normalise
 from .check import SCALE, changed_outside, is_drawn, render
 from .font import Fonts
 from .geometry import rounded
 from .languages import Language
 from .layout import Placed, place
 from .markup import words_of
-from .model import Block, Box, Glyph, PageContent, PdfglotError, UnsupportedPage
+from .model import Around, Block, Box, Glyph, PageContent, PdfglotError, UnsupportedPage
 from .reader import read_page
 from .workers import in_chunks, one_by_one, pack, unpack
 from .writer import Canvas, draw_placed, make_bilingual, move_links, remove
 
 NEIGHBOURS = 3  # pages before and after that are searched for running headers
+MANY = 3  # pages with the same text at the same height
+# These may continue at the top of many pages, and still belong to the text
+TITLE = re.compile(r"(?:table|figure|fig\.|表|圖|图)#|.*\(?continued", re.I)
 
 
 @dataclass
@@ -85,9 +89,9 @@ class Document:
         try:
             content = read_page(plumber_page, page)
             glyphs = visible_glyphs(plumber_page, page, content.glyphs)
-            repeated, vocabulary, images = self._neighbours.about(number)
+            around = self._neighbours.about(number)
             result.blocks = analyze(
-                content, glyphs, plumber_page, repeated, vocabulary, language, images, with_parts
+                content, glyphs, plumber_page, around, language, with_parts=with_parts
             )
             result.content = content
         except UnsupportedPage as error:
@@ -134,6 +138,9 @@ class Document:
                 for number, before in links.items():
                     make_bilingual(pdf.pages[number - 1], original.pages[number - 1], before, pdf)
             save(pdf, target, numbers)
+        with pikepdf.open(target) as written:
+            if len(written.pages) != len(set(numbers)):
+                raise PdfglotError(f"{len(set(numbers)) - len(written.pages)} pages are missing")
 
     def _check(self, results: list[PageResult]) -> None:
         """Note which pages changed outside of the translated blocks."""
@@ -221,37 +228,46 @@ class _Neighbours:
 
     def __init__(self, plumber: Any):
         self.plumber = plumber
-        self.cache: dict[int, tuple[set[str], set[str], set[Box]]] = {}
+        self.cache: dict[int, tuple[set[str], set[tuple[str, int]], set[str], set[Box]]] = {}
 
-    def _read(self, number: int) -> tuple[set[str], set[str], set[Box]]:
+    def _read(self, number: int) -> tuple[set[str], set[tuple[str, int]], set[str], set[Box]]:
         if number not in self.cache:
             page = self.plumber.pages[number - 1]
             height = float(page.height)
-            margin = {
-                normalise(line["text"])
-                for line in page.extract_text_lines(return_chars=False)
-                if in_margin((0, line["top"], 0, line["bottom"]), height)
-            }
+            margin, near = set(), set()
+            for line in page.extract_text_lines(return_chars=False):
+                box, text = (0, line["top"], 0, line["bottom"]), normalise(line["text"])
+                if in_margin(box, height):
+                    margin.add(text)
+                elif in_margin(box, height, NEAR_MARGIN) and not TITLE.match(text):
+                    near.add((text, round((line["top"] + line["bottom"]) / 2)))
             pictures = (*page.images, *page.curves)
             boxes = [(i["x0"], i["top"], i["x1"], i["bottom"]) for i in pictures]
             images = {rounded(box) for box in boxes}
-            self.cache[number] = margin, words_of(page.extract_text() or ""), images
+            self.cache[number] = margin, near, words_of(page.extract_text() or ""), images
         return self.cache[number]
 
-    def about(self, number: int) -> tuple[set[str], set[str], set[Box]]:
+    def about(self, number: int) -> Around:
         first = max(1, number - NEIGHBOURS)
         last = min(len(self.plumber.pages), number + NEIGHBOURS)
         for old in [n for n in self.cache if not first <= n <= last]:
             del self.cache[old]
             self.plumber.pages[old - 1].close()  # gives back the memory
-        found = [self._read(n) for n in range(first, last + 1)]
-        texts = Counter(text for margin, _, _ in found for text in margin)
-        images = Counter(box for _, _, boxes in found for box in boxes)
-        return (
-            {text for text, n in texts.items() if n > 1},
-            set().union(*(words for _, words, _ in found)),
-            {box for box, n in images.items() if n > 1},
+        margins, near, words, images = zip(
+            *(self._read(n) for n in range(first, last + 1)), strict=True
         )
+        return Around(
+            margin=_on_pages(2, margins),
+            running=_on_pages(MANY, near),
+            vocabulary=set().union(*words),
+            images=_on_pages(2, images),
+        )
+
+
+def _on_pages(least: int, pages: Iterable[set]) -> set:
+    """What at least so many pages have."""
+    count = Counter(item for page in pages for item in page)
+    return {item for item, n in count.items() if n >= least}
 
 
 def fit(block: Block, fonts: Fonts) -> Placed | None:

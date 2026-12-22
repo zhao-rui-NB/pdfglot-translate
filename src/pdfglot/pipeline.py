@@ -51,6 +51,8 @@ def _recognise(
     for result in document.recognise_all(numbers, language):
         progress(f"reading page {result.number}")
         results.append(result)
+    if [result.number for result in results] != numbers:
+        raise PdfglotError(f"{len(numbers) - len(results)} pages were lost while reading")
     return results
 
 

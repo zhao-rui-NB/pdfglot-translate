@@ -91,4 +91,8 @@ def in_chunks(work: Callable, items: list, *arguments: Any) -> Iterator[tuple[li
 def one_by_one(parts: Iterable[tuple[list, Any]], here: Callable) -> Iterator[Any]:
     """The results of ``in_chunks`` item by item, with ``here(item)`` for those without one."""
     for part, results in parts:
-        yield from map(here, part) if results is None else results
+        if results is None:
+            for item in part:  # not map(), which takes a StopIteration for its end
+                yield here(item)
+        else:
+            yield from results

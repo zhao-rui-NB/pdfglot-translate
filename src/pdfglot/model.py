@@ -74,6 +74,7 @@ class Glyph:
     editable: bool = True
     mono: bool = False
     bold: bool = False
+    rise: float = 0  # above the line it belongs to, negative for a subscript
 
     @property
     def size(self) -> float:
@@ -139,6 +140,16 @@ class Span:
     boxes: list[Shape] = field(default_factory=list)
 
 
+@dataclass
+class Around:
+    """What a page has in common with the pages before and after it."""
+
+    margin: set[str]  # texts in the margins of several pages
+    running: set[tuple[str, int]]  # texts near the margins, at the same height on many pages
+    vocabulary: set[str]
+    images: set[Box]
+
+
 class Keep(StrEnum):
     """Why a block stays as it is, as shown in the report."""
 
@@ -147,6 +158,7 @@ class Keep(StrEnum):
     COLUMNS = "可能是表格，無法確定欄位"
     FIGURE = "圖片或圖中文字"
     MARGIN = "頁首或頁尾"
+    NOTICE = "商標或版權標示"
     CONTENTS = "目錄"
     FORMULA = "公式"
     MARKER = "只有編號或符號"

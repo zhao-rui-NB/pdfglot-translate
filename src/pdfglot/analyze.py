@@ -31,14 +31,23 @@ from .lines import (
     starts_item,
     within,
 )
-from .markup import has_words, is_sentence, join_lines, make_markup, ordinary_words, without_tags
-from .model import Block, Box, Glyph, Keep, Line, PageContent, Shape
+from .markup import (
+    has_words,
+    is_notice,
+    is_sentence,
+    join_lines,
+    make_markup,
+    ordinary_words,
+    without_tags,
+)
+from .model import Around, Block, Box, Glyph, Keep, Line, PageContent, Shape
 
 LEADERS = re.compile(r"(?:\. ?){5,}")
 MATH_FONT = re.compile(r"math|cmmi|cmsy|cmex|symbolmt", re.I)
 WORD = re.compile(rf"[A-Za-z]{{2,}}|[{HAN}]")
 SHORT = 3  # words; a heading such as "Run" cannot be translated without context
 MARGIN = 0.09  # share of the page height where running headers and footers sit
+NEAR_MARGIN = 0.15  # some sit further inside, but so do many headings
 
 
 def is_white(shape: Shape) -> bool:
@@ -314,17 +323,35 @@ class _Page:
         words = len(line.text.split()) + len(re.findall(rf"[{HAN}]", line.text)) // 2
         return words >= 6 and line.box[2] - line.box[0] > 0.35 * (box[2] - box[0])
 
-    def find_margins(self, repeated: set[str]) -> None:
+    def find_margins(self, around: Around) -> None:
         height = self.content.height
         found = []
         for line in self.lines:
             if in_margin(line.box, height):
                 row = [x for x in self.lines if abs(x.baseline - line.baseline) < 1]
                 numbered = any(x.text.strip().isdigit() for x in row)
-                if numbered or any(normalise(line.text) in text for text in repeated):
+                if numbered or any(normalise(line.text) in text for text in around.margin):
                     found.append(line)
+        # Further inside, only what is outermost can be a running header
+        near = [line for line in self.lines if in_margin(line.box, height, NEAR_MARGIN)]
+        for sign, side in (
+            (1, [line for line in near if line.box[1] < height / 2]),
+            (-1, [line for line in near if line.box[1] > height / 2]),
+        ):
+            for _, row in groupby(
+                sorted(side, key=lambda x: sign * x.baseline), key=lambda x: round(x.baseline / 3)
+            ):
+                rest = [line for line in row if line not in found]
+                found += (running := [x for x in rest if self._is_running(x, around)])
+                if len(running) < len(rest):
+                    break
         for line in found:
             self.take("margin", Keep.MARGIN, line.box, [line])
+
+    @staticmethod
+    def _is_running(line: Line, around: Around) -> bool:
+        text, middle = normalise(line.text), (line.box[1] + line.box[3]) / 2
+        return any(text in other and abs(middle - y) < 3 for other, y in around.running)
 
     def find_contents(self) -> None:
         for line in list(self.lines):
@@ -480,6 +507,9 @@ class _Page:
         if symbol or not WORD.search(plain) or not has_words(plain):
             block.keep = Keep.CODE
             return block
+        if is_notice("".join(t for t, _ in pieces).strip()):
+            block.keep = Keep.NOTICE
+            return block
         chinese = len(re.findall(rf"[{HAN}]", block.source))
         words = len(re.findall(r"[A-Za-z]{2,}", plain))
         if chinese == 0 if self.source.han else chinese > 2 * words:
@@ -554,32 +584,29 @@ class _Page:
             block.space = (left, block.lines[0].baseline, right, max(bottom, floor))
 
 
-def in_margin(box: Box, height: float) -> bool:
-    return box[3] < MARGIN * height or box[1] > (1 - MARGIN) * height
+def in_margin(box: Box, height: float, share: float = MARGIN) -> bool:
+    return box[3] < share * height or box[1] > (1 - share) * height
 
 
 def normalise(text: str) -> str:
-    return re.sub(r"\d+", "#", " ".join(text.split()))
+    """For comparing pages: programs place spaces differently, and numbers count the pages."""
+    return re.sub(r"\d+", "#", "".join(text.split()))
 
 
 def analyze(
     content: PageContent,
     glyphs: list[Glyph],
     plumber_page: Any,
-    repeated: set[str],
-    vocabulary: set[str],
+    around: Around,
     source: Language = LANGUAGES["en"],
-    watermarks: set[Box] | None = None,
     with_parts: bool = False,
 ) -> list[Block]:
     """Sort the visible glyphs of a page into blocks.
 
     ``with_parts`` also divides kept tables and drawings, for a person who chooses by hand.
-
-    ``watermarks`` are rounded boxes of images and curves that pages around this one have too.
     """
-    page = _Page(content, glyphs, vocabulary, source, watermarks or set(), with_parts)
-    page.find_margins(repeated)
+    page = _Page(content, glyphs, around.vocabulary, source, around.images, with_parts)
+    page.find_margins(around)
     page.find_backgrounds()
     page.find_tables(plumber_page)
     page.find_figures()

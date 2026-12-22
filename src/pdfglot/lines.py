@@ -25,6 +25,7 @@ SENTENCE = re.compile(
     r"should|does|not|of|to|in|on|at|by|for|from|with|and|or|if|when|while|then|than|as)\b",
     re.I,
 )
+SUPERSCRIPT = 6  # letters, as in (1)(2)
 GUTTER = 0.8  # smallest gap between text columns, as a multiple of the font size
 
 
@@ -32,9 +33,14 @@ def ink_of(line: Line) -> list[Glyph]:
     return [g for g in line.glyphs if g.text.strip()]
 
 
+def is_raised(glyph: Glyph) -> bool:
+    """Whether it is a superscript, such as the 2 of a square or a trademark sign."""
+    return glyph.rise > 0.15 * glyph.size
+
+
 def all_bold(line: Line) -> bool:
     """Whether the line looks like a heading. Code words in a heading are not bold."""
-    glyphs = [g for g in ink_of(line) if not g.mono]
+    glyphs = [g for g in ink_of(line) if not g.mono and not is_raised(g)]
     return bool(glyphs) and all(g.bold for g in glyphs)
 
 
@@ -91,10 +97,11 @@ def make_lines(glyphs: list[Glyph]) -> list[Line]:
             shift = abs(y - glyph.origin[1])
             small = glyph.size < 0.85 * size and shift < 0.55 * size  # sub- or superscript
             if shift <= 0.12 * max(size, glyph.size) or (small and glyph.text.strip()):
-                row.append(glyph)
+                row.append(replace(glyph, rise=y - glyph.origin[1]) if small else glyph)
                 break
         else:
             rows.append((glyph.origin[1], glyph.size, [glyph]))
+    add_superscripts(rows)
 
     gutters = find_gutters([row for _, _, row in rows])
     lines = []
@@ -117,6 +124,42 @@ def make_lines(glyphs: list[Glyph]) -> list[Line]:
             parts[-1].append(glyph)
         lines += [make_line(p) for p in parts if any(g.text.strip() for g in p)]
     return sorted(lines, key=lambda line: (line.baseline, line.box[0]))
+
+
+def add_superscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
+    """Superscripts stand higher than their line, so they were sorted into rows of their own."""
+    largest = [max((g.size for g in row if g.text.strip()), default=0) for _, _, row in rows]
+    for number, (y, _, row) in enumerate(rows):
+        for (base, _, line), size in zip(rows[number + 1 :], largest[number + 1 :], strict=True):
+            if base - y > 0.7 * size:
+                if base - y > 2 * largest[number] + 20:
+                    break  # the rows are sorted by height
+                continue
+            if largest[number] >= 0.85 * size or base - y < 0.12 * size:
+                continue
+            ink = [g.bbox for g in line if g.text.strip()]
+            for group in _groups(row, 0.25 * size):
+                start, end = group[0].bbox[0], group[-1].bbox[2]
+                # Longer ones are lines of small text next to something large
+                if (
+                    len(group) <= SUPERSCRIPT
+                    and any(-0.35 * size < start - box[2] < 0.25 * size for box in ink)
+                    and not any(start < (box[0] + box[2]) / 2 < end for box in ink)
+                ):
+                    for glyph in group:
+                        row.remove(glyph)
+                        line.append(replace(glyph, rise=base - glyph.origin[1]))
+
+
+def _groups(row: list[Glyph], gap: float) -> list[list[Glyph]]:
+    """Letters that stand close together."""
+    groups: list[list[Glyph]] = []
+    for glyph in sorted((g for g in row if g.text.strip()), key=lambda g: g.bbox[0]):
+        if groups and glyph.bbox[0] - groups[-1][-1].bbox[2] < gap:
+            groups[-1].append(glyph)
+        else:
+            groups.append([glyph])
+    return groups
 
 
 def find_gutters(rows: list[list[Glyph]]) -> list[float]:
