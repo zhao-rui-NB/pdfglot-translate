@@ -32,9 +32,12 @@ from .lines import (
     within,
 )
 from .markup import (
+    UNREADABLE,
     has_words,
+    is_formula,
     is_notice,
     is_sentence,
+    is_syntax,
     join_lines,
     make_markup,
     ordinary_words,
@@ -77,6 +80,34 @@ def exact_cells(plumber_page: Any, region: Box) -> list[Box]:
             return cells
         results.append(cells)
     return results[0]
+
+
+def open_rows(plumber_page: Any, cells: list[Box]) -> list[Box]:
+    """Cells without a line at the end, where a table goes on to the next page.
+
+    They count only if the lines between all columns go on, and all end at the same height.
+    """
+    found = []
+    top, bottom = min(c[1] for c in cells), max(c[3] for c in cells)
+    upright = [e for e in plumber_page.edges if e["orientation"] == "v"]
+    for edge, start, side, farthest in ((bottom, 3, "bottom", max), (top, 1, "top", min)):
+        row = sorted(c for c in cells if abs(c[start] - edge) < 1)
+        borders = sorted({round(x) for c in row for x in (c[0], c[2])})
+        ends = [
+            farthest(
+                (
+                    e[side]
+                    for e in upright
+                    if abs(e["x0"] - x) <= 2 and e["top"] <= edge + 3 and e["bottom"] >= edge - 3
+                ),
+                default=edge,
+            )
+            for x in borders
+        ]
+        if len(borders) >= 3 and max(ends) - min(ends) <= 3 and abs(ends[0] - edge) >= 6:
+            low, high = sorted((edge, ends[0]))
+            found += [(c[0], low, c[2], high) for c in row]
+    return found
 
 
 def is_centred(pairs: list[tuple[Box, Box]]) -> bool:
@@ -190,8 +221,11 @@ class _Page:
             lines = self.inside(table.bbox)
             # One row is enough: a table may continue from the page before
             if max(sum(c is not None for c in row.cells) for row in table.rows) >= 2 and lines:
-                self.take("table", Keep.TABLE, tuple(table.bbox), lines)
-                self.find_descriptions(self.blocks[-1], exact_cells(plumber_page, table.bbox))
+                cells = exact_cells(plumber_page, table.bbox)
+                cells += open_rows(plumber_page, cells) if cells else []
+                region = union([tuple(table.bbox), *cells])
+                self.take("table", Keep.TABLE, region, self.inside(region))
+                self.find_descriptions(self.blocks[-1], cells)
 
     def _is_chart(self, plumber_page: Any, region: Box) -> bool:
         """A grid with curves or slanted lines on it is a chart, not a table."""
@@ -245,11 +279,12 @@ class _Page:
             sentences = sum(any(is_sentence(b) for b in texts) for _, texts in found)
             # In a column of descriptions the shorter ones are translated too
             descriptions = 3 * sentences >= len(column)
+            enough = 3 if descriptions else 5 if sentences else 99
             for cell, texts in found:
                 words = [0 if b.keep else len(ordinary_words(b)) for b in texts]
                 # English names and terms are usual in Chinese, but not the other way round
                 least = 1 if self.source.han else 2
-                chosen = self.source.han or (descriptions and max(words) >= 3)
+                chosen = self.source.han or max(words) >= enough
                 chosen = chosen or any(is_sentence(b) for b in texts)
                 for block, count in zip(texts, words, strict=True):
                     block.kind, block.cell, block.centred = "cell", cell, centred
@@ -504,18 +539,28 @@ class _Page:
         block.glyphs += [g for g in ends if g.text in "-\u2010\u00ad" and g not in used]
         plain = without_tags(block.source)
         symbol = len(lines) == 1 and is_symbol(lines[0]) and not has_han(text)
-        if symbol or not WORD.search(plain) or not has_words(plain):
+        letters = re.fullmatch(r"[a-z]+", plain.strip())  # such as rxd, not a word
+        # Small single words are what is left of names such as V with a low "ripple"
+        low = block.size < 0.85 * self.size and len(lines) == 1
+        abbreviation = letters and (low or not re.search(r"[aeiouy]", plain))
+        if symbol or abbreviation or not WORD.search(plain) or not has_words(plain):
             block.keep = Keep.CODE
             return block
-        if is_notice("".join(t for t, _ in pieces).strip()):
-            block.keep = Keep.NOTICE
-            return block
+        written = "".join(t for t, _ in pieces).strip()
+        for test, reason in (
+            (is_notice, Keep.NOTICE),
+            (is_formula, Keep.FORMULA),
+            (is_syntax, Keep.SYNTAX),
+        ):
+            if test(written):
+                block.keep = reason
+                return block
         chinese = len(re.findall(rf"[{HAN}]", block.source))
         words = len(re.findall(r"[A-Za-z]{2,}", plain))
         if chinese == 0 if self.source.han else chinese > 2 * words:
             block.keep = Keep.LANGUAGE
-        elif re.search(r"\(cid:\d+\)|\ufffd", text):
-            block.keep = Keep.UNREADABLE
+        elif len(UNREADABLE.findall(text)) > 0.1 * len(plain.split()):
+            block.keep = Keep.UNREADABLE  # one in ten words may have such a letter
         return block
 
     def divide(self) -> None:
@@ -541,6 +586,7 @@ class _Page:
             for s in content.shapes
             if s not in self.chips and not (s.curved and self._is_watermark(s.bbox))
         ]
+        lookup = set(solid)
         for block in (*self.blocks, *(part for b in self.blocks for part in b.parts)):
             if not block.can_translate:
                 continue
@@ -558,7 +604,7 @@ class _Page:
                 inner = [b for b in others if centre_in(b, block.cell)]
             else:
                 around = [b for b in self.areas if within(block.lines[0], b)]
-                inner = [b for b in solid if b not in around] + [
+                inner = ([b for b in solid if b not in around] if around else solid) + [
                     b.box for b in self.blocks if b is not block and block not in b.parts
                 ]
                 for whole in self.blocks:  # a part must not run into the others
@@ -573,7 +619,7 @@ class _Page:
                 right = min([right, *(end_with_next_word(*two) for two in pairwise(block.lines))])
             beside = [b for b in inner if b[1] < bottom and b[3] > top and b[0] >= block.box[2]]
             # Other text needs a clear gap, or two columns read like one
-            ends = [b[0] - (4 if b in solid else max(4, block.size)) for b in beside]
+            ends = [b[0] - (4 if b in lookup else max(4, block.size)) for b in beside]
             right = max(block.box[2], min([right, *ends]))
             limits = [b[3] for b in around]
             limits += [b[1] for b in inner if b[1] >= bottom - 1 and b[0] < right and b[2] > left]

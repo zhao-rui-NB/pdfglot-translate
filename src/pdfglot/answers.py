@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
-from .languages import HAN, LANGUAGES, Language, has_han
+from .languages import HAN, LANGUAGES, Language, has_han, letters_for
+from .lines import SENTENCE
 from .model import STRESSED
 
 TAG = re.compile(r"</?b\d+>|<x\d+/>")
@@ -16,16 +17,28 @@ FIXED = re.compile(r"[A-Za-z0-9_]+(?:[.\-/][A-Za-z0-9_]+)*")
 HEADLINE = re.compile(
     r"(?<![\w-])(?=(?:[A-Z]+ )*[A-Z]{5,}(?![\w-]))(?:[A-Z]{2,} )+[A-Z]{2,}(?![\w-])"
 )
+HIDDEN = 101  # first number for the tags of hidden names, above those of styles
 UNITS = re.compile(r"[\d.]+(?:mm|cm|m|s|ms|us|µs|ns|Hz|kHz|MHz|V|mV|A|mA|W|[Bb]its?|[Bb]ytes?)")
 NUMBER_WORDS = re.compile(
     r"\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half|quarter|tenth|"
     r"first|second|third|once|twice|both|single|double|dual|hundred|thousand|million|"
-    r"January|February|March|April|May|June|July|August|September|October|November|December)\b|"
+    r"Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|"
+    r"Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b|"
     r"[一二两兩三四五六七八九十百千半]",
     re.I,
 )
 ENGLISH_WORDS = re.compile(r"\b(?:[a-z]{2,} ){3,}[a-z]{2,}\b")  # part of a sentence
+QUOTED = re.compile('["“”][^"“”]*["“”]|[「『][^」』]*[」』]')
+MEASURE = "個種次條項組位倍對層段顆份隻台"  # stand between a number and what is counted
 NUMERALS = {"1": "一", "2": "二兩雙", "3": "三", "4": "四", "5": "五", "6": "六", "8": "八"}
+# Numbers that a translation may add: what the original says, and how the translation writes it
+ADDED = {
+    "0": (r"\b(?:clear|reset)(?:s|ed|ing)?\b", r"(?:為|成|至|到)\s?0(?!\d)"),
+    "1": (
+        r"\b(?:an?|each|every|per|set|in?crements?|decrements?)\b",
+        rf"(?<!\d)1\s?[{MEASURE}]|(?:為|成|至|到|加|減|增加|減少)\s?1(?!\d)",
+    ),
+}
 
 
 def tidy(answer: str, source: str, target: Language = LANGUAGES["zh-TW"]) -> str:
@@ -58,6 +71,7 @@ def use_local_words(
     answer: str, chosen: Iterable[str], target: Language = LANGUAGES["zh-TW"]
 ) -> str:
     """Replace words of a related language, except those the glossary asks for."""
+    answer = answer.translate(letters_for(target.code))
     chosen = "\n".join(chosen)
     for pattern, word in target.words.items():
         if not re.search(pattern, chosen):
@@ -65,18 +79,26 @@ def use_local_words(
     return answer
 
 
+def is_unchanged(source: str, answer: str) -> bool:
+    """Whether a model gave back a name or a formula, because it has nothing to translate."""
+    plain = TAG.sub(" ", source)
+    words = re.findall(r"(?<![\w.])(?:[a-z]{4,}|[A-Z]{5,})(?!\w)", plain)
+    same = "".join(source.split()) == "".join(answer.split())
+    return same and len(words) <= 2 and not has_han(plain) and not SENTENCE.search(plain)
+
+
 def fixed_parts(text: str) -> list[str]:
     """Numbers and names that must be in the translation.
 
     "32-bit" and "Input/Output" may be translated in part, so their pieces count one by
-    one. Endings that Chinese does not have are ignored: GPIOs, 4th. In a text without
+    one. Endings that Chinese does not have are ignored: GPIOs, ORed, 4th. In a text without
     small letters, capitals say nothing about names.
     """
     text = HEADLINE.sub(" ", TAG.sub(" ", text).replace("I/O", "IO"))
-    shouting = not re.search(rf"[a-z]{{2,}}|[{HAN}]", text)
+    shouting = not re.search(rf"[a-z]{{3,}}|[{HAN}]", text)
     found = []
     for part in re.split(r"[/\-]", " ".join(FIXED.findall(text)).replace(" ", "/")):
-        part = re.sub(r"(?<=[A-Z0-9])s$|(?<=\d)(?:st|nd|rd|th)$", "", part)
+        part = re.sub(r"(?<=[A-Z0-9])s$|(?<=[A-Z]{2})ed$|(?<=\d)(?:st|nd|rd|th)$", "", part)
         capitals = (
             len(re.findall(r"[A-Z]", part)) >= 2 and not shouting and part.lower() not in STRESSED
         )
@@ -99,8 +121,13 @@ def contains(text: str, part: str) -> bool:
 
 def in_other_form(source: str, answer: str, part: str) -> bool:
     """Whether a number is written differently: "2-wire" as 雙線, "02 July" as 7 月 2 日."""
+    numerals = NUMERALS.get(part, "")
+    if numerals and re.search(f"[{numerals}][{MEASURE}]", answer):
+        return True
+    if part == "0" and re.search("[清歸]零", answer):
+        return True
     if re.search(rf"\b{re.escape(part)}(?:st|nd|rd|th|-[a-z]+)\b", source):
-        return any(letter in answer for letter in NUMERALS.get(part, ""))
+        return any(letter in answer for letter in numerals)
     date = re.fullmatch(r"0\d", part) and re.search(rf"\b{part} [A-Z][a-z]+ \d{{4}}\b", source)
     return bool(date) and contains(answer, part[1])
 
@@ -113,6 +140,32 @@ def wrong_letters(text: str, target: Language) -> str:
     encoding = {"zh-TW": "cp950", "zh-CN": "gb2312"}[target.code]
     letters = dict.fromkeys(re.findall(f"[{HAN}]", text))
     return "".join(c for c in letters if not c.encode(encoding, "ignore"))
+
+
+def hide(source: str, parts: Iterable[str]) -> tuple[str, dict[str, str]]:
+    """Put tags in the place of names and numbers that a model does not keep.
+
+    Return also what the tags stand for.
+    """
+    hidden: dict[str, str] = {}
+    names = [*parts, *(["I/O"] if "IO" in parts else [])]
+    names = "|".join(re.escape(name) for name in sorted(names, key=len, reverse=True))
+    pattern = re.compile(rf"{TAG.pattern}|(?<![A-Za-z0-9_])({names})(?:s|ed)?(?![A-Za-z0-9_])")
+
+    def replace(match: re.Match) -> str:
+        if TAG.fullmatch(match[0]):
+            return match[0]
+        tag = f"<x{HIDDEN + len(hidden)}/>"
+        hidden[tag] = match[1]
+        return tag
+
+    return pattern.sub(replace, source), hidden
+
+
+def reveal(answer: str, hidden: dict[str, str]) -> str:
+    for tag, part in hidden.items():
+        answer = answer.replace(tag, part)
+    return answer
 
 
 def find_problem(source: str, answer: str, target: Language = LANGUAGES["zh-TW"]) -> str | None:
@@ -156,12 +209,13 @@ def find_problem(source: str, answer: str, target: Language = LANGUAGES["zh-TW"]
         "[一二两兩三四五六七八九十百千半]", source
     ):
         old, new = (set(re.findall(r"\d+", TAG.sub(" ", t))) for t in (source, answer))
-        counted = re.search(r"\b(?:an?|each|every|per)\b", source) and re.search(
-            r"(?<!\d)1\s?[個次種條項位組]", plain
-        )
-        if new - old - ({"1"} if counted else set()):
+        for number, meaning in ADDED.items():
+            if re.search(meaning[0], source, re.I) and re.search(meaning[1], plain):
+                new.discard(number)
+        if new - old:
             return f"譯文多了數字 {'、'.join(sorted(new - old))}"
-    if target.han and any(words in source for words in ENGLISH_WORDS.findall(plain)):
+    running = QUOTED.sub(" ", plain)
+    if target.han and any(words in source for words in ENGLISH_WORDS.findall(running)):
         return "只翻譯了一部分"
     longest = 8 if chinese and not target.han else 3  # Chinese needs fewer letters
     if len(TAG.sub("", answer)) > longest * len(TAG.sub("", source)) + 20:

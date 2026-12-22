@@ -16,7 +16,7 @@ from .model import Box, Glyph, Line
 PRIVATE = r"\uf000-\uf0ff"  # signs of fonts such as Wingdings, which have no meaning as text
 BULLETS = rf"\-•◦▪‣●○■–∙·①-⑳❶-❿◆◇★✧{PRIVATE}"
 MARKER = re.compile(
-    rf"(\(?(?:\d{{1,2}}|[a-zA-Z]|[ivx]{{1,4}})[.)]|[{BULLETS}])(?=\s|$)|\*{{1,3}}(?=[^\s*])"
+    rf"(\(?(?:\d{{1,2}}|[a-zA-Z]|[ivx]{{1,4}})[.)]|\[\d{{1,2}}\]|[{BULLETS}])(?=\s|$)|\*{{1,3}}(?=[^\s*])"
 )
 HEADING_NUMBER = re.compile(r"(?:(?:\d+|[A-Z])(?:\.\d+)+\.?|\d+\.)(?=\s)")
 # Small words that sentences need but names, values and most table entries do not have
@@ -25,8 +25,34 @@ SENTENCE = re.compile(
     r"should|does|not|of|to|in|on|at|by|for|from|with|and|or|if|when|while|then|than|as)\b",
     re.I,
 )
+LOOKALIKES = str.maketrans("ʼ˚∼⋅⁄◼◾", "’°~·/■▪", "\ufe0e\ufe0f")
+# The Symbol font of PostScript, as programs write it when they do not know the meaning
+SYMBOLS = {
+    0xF000 + code: sign
+    for code, sign in {
+        0x2B: "+", 0x2D: "−", 0x3C: "<", 0x3D: "=", 0x3E: ">", 0x44: "Δ", 0x57: "Ω", 0x61: "α",
+        0x62: "β", 0x6D: "µ", 0x70: "π", 0x71: "θ", 0x7E: "~", 0xA3: "≤", 0xB0: "°", 0xB1: "±",
+        0xB3: "≥", 0xB4: "×", 0xB7: "•", 0xB9: "≠", 0xBB: "≈", 0xD7: "·",
+    }.items()
+}  # fmt: skip
+SUBSCRIPT = 8  # such as "standby"
 SUPERSCRIPT = 6  # letters, as in (1)(2)
 GUTTER = 0.8  # smallest gap between text columns, as a multiple of the font size
+
+
+def readable(glyph: Glyph) -> str:
+    """The usual sign for one that only looks the same, or that is a number of the Symbol font."""
+    text = glyph.text
+    if "symbol" in glyph.font_name.lower():
+        text = text.translate(SYMBOLS)
+    return text.translate(LOOKALIKES) or text
+
+
+def is_printed_twice(glyph: Glyph, other: Glyph) -> bool:
+    """Some programs print a letter again a little beside itself, to make it look bold."""
+    (x, y), (other_x, other_y) = glyph.origin, other.origin
+    near = abs(x - other_x) < 0.2 * (glyph.bbox[2] - glyph.bbox[0])
+    return glyph.text == other.text and near and abs(y - other_y) < 0.1 * glyph.size
 
 
 def ink_of(line: Line) -> list[Glyph]:
@@ -69,13 +95,16 @@ def make_line(glyphs: list[Glyph]) -> Line:
             if pieces and pieces[-1][0] != " ":
                 pieces.append((" ", glyph))
             continue
+        if last and is_printed_twice(last, glyph):
+            pieces.append(("", glyph))  # not to be read twice, but it must go with the other one
+            continue
         if last and pieces[-1][0] != " ":
             gap = glyph.bbox[0] - last.bbox[2]
             limit = 0.4 if glyph.mono and last.mono else 0.17
             chinese = is_han(glyph.text) and is_han(last.text)
             if gap > limit * min(glyph.size, last.size) and not chinese:
                 pieces.append((" ", None))
-        pieces.append((glyph.text, glyph))
+        pieces.append((readable(glyph), glyph))
         last = glyph
     while pieces[-1][0] == " ":
         pieces.pop()
@@ -93,15 +122,20 @@ def make_lines(glyphs: list[Glyph]) -> list[Line]:
     """Group glyphs by baseline and split at wide gaps such as columns."""
     rows: list[tuple[float, float, list[Glyph]]] = []
     for glyph in sorted(glyphs, key=lambda g: (g.origin[1], g.bbox[0])):
+        found = None
         for y, size, row in rows[-6:]:
             shift = abs(y - glyph.origin[1])
             small = glyph.size < 0.85 * size and shift < 0.55 * size  # sub- or superscript
             if shift <= 0.12 * max(size, glyph.size) or (small and glyph.text.strip()):
-                row.append(replace(glyph, rise=y - glyph.origin[1]) if small else glyph)
-                break
+                new = replace(glyph, rise=y - glyph.origin[1]) if small else glyph
+                if not found or follows(glyph.bbox[0], row, size):  # not one of another column
+                    found = row, new
+        if found:
+            found[0].append(found[1])
         else:
             rows.append((glyph.origin[1], glyph.size, [glyph]))
     add_superscripts(rows)
+    add_subscripts(rows)
 
     gutters = find_gutters([row for _, _, row in rows])
     lines = []
@@ -143,12 +177,30 @@ def add_superscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
                 # Longer ones are lines of small text next to something large
                 if (
                     len(group) <= SUPERSCRIPT
-                    and any(-0.35 * size < start - box[2] < 0.25 * size for box in ink)
+                    and any(-0.35 * size < start - box[2] < 0.3 * size for box in ink)
                     and not any(start < (box[0] + box[2]) / 2 < end for box in ink)
                 ):
                     for glyph in group:
                         row.remove(glyph)
                         line.append(replace(glyph, rise=base - glyph.origin[1]))
+
+
+def add_subscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
+    """Lower letters as large as their line are in rows of their own, too."""
+    for number, (y, size, row) in enumerate(rows):
+        for base, line_size, line in rows[max(0, number - 6) : number]:
+            if not 0.12 * size < y - base <= 0.35 * size or abs(size - line_size) > 0.15 * size:
+                continue
+            for group in _groups(row, 0.25 * size):
+                if len(group) <= SUBSCRIPT and follows(group[0].bbox[0], line, size):
+                    for glyph in group:
+                        row.remove(glyph)
+                    line += group
+
+
+def follows(x: float, row: list[Glyph], size: float) -> bool:
+    """Whether something at ``x`` touches the end of a letter in the row."""
+    return any(abs(x - g.bbox[2]) < 0.12 * size for g in row if g.text.strip())
 
 
 def _groups(row: list[Glyph], gap: float) -> list[list[Glyph]]:

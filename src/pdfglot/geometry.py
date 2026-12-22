@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from itertools import product
 from typing import Any
 
 from .model import Box, Matrix, Shape
 
+SQUARE = 20  # points, for finding what is close without looking at everything
 IDENTITY: Matrix = (1, 0, 0, 1, 0, 0)
 
 
@@ -35,18 +37,35 @@ def centre_in(box: Box, region: Box) -> bool:
 
 def clusters(shapes: list[Shape], gap: float) -> list[list[Shape]]:
     """Group shapes that touch each other."""
-    groups: list[tuple[Box, list[Shape]]] = []
-    for shape in shapes:
+    groups: dict[int, tuple[Box, list[Shape]]] = {}
+    places: dict[tuple[int, int], set[int]] = {}  # which groups are in a square of the page
+
+    def squares(box: Box) -> Iterator[tuple[int, int]]:
+        x0, y0, x1, y1 = (int(v // SQUARE) for v in box)
+        return product(range(x0, x1 + 1), range(y0, y1 + 1))
+
+    for number, shape in enumerate(shapes):
         box, members = shape.bbox, [shape]
         while True:  # the box grows, so look again until nothing else touches it
-            near = [g for g in groups if touches(g[0], box, gap)]
-            if not near:
+            wide = box[0] - gap, box[1] - gap, box[2] + gap, box[3] + gap
+            found = set().union(*(places.get(square, ()) for square in squares(wide)))
+            near = [n for n in found if touches(groups[n][0], box, gap)]
+            whole = union([box, *(groups[n][0] for n in near)])
+            if len(near) == 1 and whole == groups[near[0]][0]:  # inside, as usual in drawings
+                groups[near[0]][1].extend(members)
                 break
-            groups = [g for g in groups if g not in near]
-            box = union([box, *(g[0] for g in near)])
-            members += [m for g in near for m in g[1]]
-        groups.append((box, members))
-    return [members for _, members in groups]
+            if not near:
+                groups[number] = box, members
+                for square in squares(box):
+                    places.setdefault(square, set()).add(number)
+                break
+            for n in near:
+                old, others = groups.pop(n)
+                members += others
+                for square in squares(old):
+                    places[square].discard(n)
+            box = whole
+    return [members for _, members in groups.values()]
 
 
 def bounds(points: list[tuple[float, float]]) -> Box:

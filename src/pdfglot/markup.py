@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from unicodedata import combining
 
+from .font import can_draw
 from .geometry import centre_in
 from .languages import HAN, has_han, is_han
 from .lines import PRIVATE, SENTENCE, is_raised
@@ -20,6 +22,11 @@ SIGNED_NAMES = re.compile(rf"{SIGNED}(?: {SIGNED})*")
 NOT_A_NAME = re.compile(
     r"(?:\w+ing|all|each|every|see|use|both|other|some|any|new|only|most|your|our|its|no) ", re.I
 )
+UNREADABLE = re.compile(r"\(cid:\d+\)|\ufffd")
+# How a command is written, such as "git clone <address>"
+PLACEHOLDER = re.compile(r"<[a-z][\w ]{0,30}>")
+FUNCTIONS = r"(?:abs|min|max|log|ln|exp|sin|cos|tan|sqrt|mod|div|round|floor|ceil|int)"
+QUANTITY = r"(?!Pin\b|Tin\b)[VIPRCTLQft](?:in|out|on|off|max|min|typ|ref|bat|set|sat|th|load)"
 COPYRIGHT = re.compile(r"\W*(?:©|\(c\)|copyright\b.*?(?:©|\(c\)|\b(?:19|20)\d\d\b))", re.I)
 
 
@@ -81,7 +88,8 @@ def is_notice(text: str) -> bool:
 def fixed_parts(pieces: list[tuple[str, Glyph | None]]) -> dict[int, int]:
     """Pieces that look right only as they are, each with the number of its part.
 
-    These are names with a trademark sign, and superscripts together with what they belong to:
+    These are names with a trademark sign, signs that the fonts for the translation do not have,
+    words with an unreadable letter, and superscripts together with what they belong to:
     I²C, 10⁻⁶ or mm². After an ordinary word they are notes, and the word is translated.
     """
     text, owner = "", []
@@ -89,6 +97,16 @@ def fixed_parts(pieces: list[tuple[str, Glyph | None]]) -> dict[int, int]:
         text += part
         owner += [index] * len(part)
     ranges = signed_names(text)
+    for index, (part, _) in enumerate(pieces):
+        if UNREADABLE.search(part) or (part and combining(part[0])):
+            start = owner.index(index)
+            end = start + len(part)
+            before = re.search(r"\w*$", text[:start])[0]
+            after = re.match(rf"(?:[\w\u0300-\u036f]|{UNREADABLE.pattern})*", text[end:])[0]
+            ranges.append((start - len(before), end + len(after)))
+        elif part.strip() and not can_draw(part):
+            start = owner.index(index)
+            ranges.append((start, start + len(part)))
     for word in re.finditer(r"\S+", text):
         spots = range(*word.span())
         raised = [i for i in spots if (g := pieces[owner[i]][1]) and is_raised(g)]
@@ -109,6 +127,23 @@ def fixed_parts(pieces: list[tuple[str, Glyph | None]]) -> dict[int, int]:
     return found
 
 
+def is_formula(text: str) -> bool:
+    """Whether it only calculates or compares: names, numbers and operators, but no words."""
+    if not re.search(r"[=≤≥≈<>]", text) or re.search(r"[A-Z]{4,} [A-Z]{4,}", text):
+        return False
+    rest = re.sub(rf"\b(?:{FUNCTIONS}|{QUANTITY})\b|\w*[\d_]\w*", " ", text)
+    words = re.findall(r"[a-z]{3,}|[A-Z][a-z]{3,}", " ".join(re.findall(r"[A-Za-z]+", rest)))
+    calculates = re.search(r"[*×/+−≤≥≈]|\d ?- ?\d|\) ?- ?|- ?\(", text)
+    return bool(calculates) and len(words) <= (1 if re.match(r"[A-Z][a-z]+ =", text) else 0)
+
+
+def is_syntax(text: str) -> bool:
+    """Whether it shows how to write a command, with names in the place of its values."""
+    rest = PLACEHOLDER.sub(" ", text)
+    short = len(re.findall(r"[A-Za-z]{2,}", rest)) <= 4
+    return rest != text and short and not SENTENCE.search(rest) and not re.search(r"[:.] ", rest)
+
+
 def make_markup(
     block: Block, pieces: list[tuple[str, Glyph | None]], chips: list[Shape], links: list[Link]
 ) -> None:
@@ -116,7 +151,7 @@ def make_markup(
 
     fixed = fixed_parts(pieces)
 
-    def look(index: int, glyph: Glyph) -> tuple:
+    def look(index: int, text: str, glyph: Glyph) -> tuple:
         if index in fixed:
             return True, False, "", False, None, fixed[index]  # in one piece, whatever its styles
         chip = next((c for c in chips if centre_in(glyph.bbox, c.bbox)), None)
@@ -125,7 +160,7 @@ def make_markup(
         # Parts of one link or one word on a background may be spread over two lines
         target = str(link.annotation.get("/A") or link.annotation.get("/Dest")) if link else None
         # Signs without a meaning cannot be written with another font
-        original = glyph.mono or bool(re.match(f"[{PRIVATE}]", glyph.text))
+        original = glyph.mono or bool(re.match(f"[{PRIVATE}]", text))
         return original, glyph.bold, colour, chip is not None, target, None
 
     runs: list[tuple[tuple, list[tuple[str, Glyph | None]]]] = []
@@ -134,7 +169,7 @@ def make_markup(
             if runs:
                 runs[-1][1].append((text, glyph))
             continue
-        key = look(index, glyph)
+        key = look(index, text, glyph)
         if runs and runs[-1][0] == key:
             runs[-1][1].append((text, glyph))
         else:
@@ -161,6 +196,8 @@ def make_markup(
         ink = [g for g in glyphs if g.text.strip()]
         link = next((x for x in links if centre_in(ink[0].bbox, x.bbox)), None)
         protected = key[0] or bool(link and ADDRESS.fullmatch(text))
+        if key != normal and re.fullmatch(r"[\d\W]+", text) and re.search(r"\d", text):
+            protected = True  # a number needs no words, and models lose such tags easily
         if key != normal and mixed and NAME.fullmatch(text) and text.lower() not in STRESSED:
             protected = True  # bold or coloured, so it is a field or register, not a word
         span = Span(ink, text, protected, key[1], ink[0].paint, link)
@@ -192,6 +229,7 @@ def ordinary_words(block: Block) -> list[str]:
 
 def has_words(text: str) -> bool:
     """Whether there is more than names and units such as USB, PIN39, mA or GPIOs."""
+    text = re.sub(r"[^\sa-z]+/[^\sa-z]*(?:/|\d)[^\sa-z]*", " ", text)  # pins such as PA2/TX/SCK
     word = rf"(?<![\w/])[A-Za-z][a-z]{{2,}}(?!\w)|[a-z]{{3}}|\b[A-Z]{{4,}}\b|[{HAN}]"
     return bool(re.search(word, text) or SENTENCE.search(text))
 

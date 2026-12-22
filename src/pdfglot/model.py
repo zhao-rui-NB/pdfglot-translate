@@ -163,6 +163,8 @@ class Keep(StrEnum):
     FORMULA = "公式"
     MARKER = "只有編號或符號"
     CODE = "只有編號、代號或符號"
+    SYNTAX = "指令的寫法"
+    UNCHANGED = "名稱或公式，模型沒有更動"
     LANGUAGE = "不是原文的語言"
     UNREADABLE = "有無法辨識的字元"
     TURNED = "旋轉的文字"
@@ -197,7 +199,7 @@ class Block:
     @property
     def can_translate(self) -> bool:
         """Whether it can be translated if a person asks for it."""
-        never = (Keep.FORMULA, Keep.MARKER, Keep.UNREADABLE, Keep.PROGRAM)
+        never = (Keep.MARKER, Keep.UNREADABLE, Keep.PROGRAM)
         return bool(self.source) and self.keep not in never
 
 

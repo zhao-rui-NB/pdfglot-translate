@@ -18,6 +18,7 @@ def collect(modules: list[str], target: Path) -> None:
     target.mkdir(parents=True)
     shutil.copy(ROOT / "LICENSE", target / "PDFGlot.txt")
     shutil.copy(ROOT / "src/pdfglot/fonts/OFL.txt", target / "Noto Sans fonts.txt")
+    shutil.copy(ROOT / "src/pdfglot/letters/LICENSE.txt", target / "OpenCC letters.txt")
     shutil.copy(Path(sys.base_prefix) / "LICENSE.txt", target / "Python, Tcl and Tk.txt")
     owners = packages_distributions()
     names = {name for module in modules for name in owners.get(re.split(r"[./\\]", module)[0], [])}

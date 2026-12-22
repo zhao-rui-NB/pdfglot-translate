@@ -189,4 +189,4 @@ README 的對照圖也是用這些頁面做的，做法寫在 [examples/make_pic
 
 ## 授權
 
-程式採用 [MIT](LICENSE)。內附的 Noto Sans TC 和 SC 字型採用 [SIL Open Font License](src/pdfglot/fonts/OFL.txt)。
+程式採用 [MIT](LICENSE)。內附的 Noto Sans TC 和 SC 字型採用 [SIL Open Font License](src/pdfglot/fonts/OFL.txt)。把簡體字換成正體字的[對照表](src/pdfglot/letters/zh-TW.txt)取自 OpenCC，採用 [Apache-2.0](src/pdfglot/letters/LICENSE.txt)。

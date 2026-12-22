@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import cache
 from importlib.resources import files
 from io import BytesIO
 from typing import Any
@@ -10,6 +11,8 @@ import pikepdf
 from fontTools import subset
 from fontTools.ttLib import TTFont
 from pikepdf import Array, Dictionary, Name, String
+
+from .languages import is_han
 
 
 class _Font:
@@ -23,6 +26,16 @@ class _Font:
         self.em = self.font["head"].unitsPerEm
         self.used: dict[int, str] = {}  # glyph number to character
         self.object: Any = None
+
+
+@cache
+def _drawable() -> frozenset[int]:
+    return frozenset(_Font("NotoSansTC-Regular").cmap)
+
+
+def can_draw(text: str) -> bool:
+    """Whether all signs exist in the fonts. Chinese letters are not looked at, they differ."""
+    return all(ord(c) in _drawable() or is_han(c) for c in text)
 
 
 class Fonts:

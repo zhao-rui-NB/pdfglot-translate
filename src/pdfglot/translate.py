@@ -15,10 +15,21 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 
 from . import __version__
-from .answers import TAG, contains, find_problem, fixed_parts, tidy, use_local_words
+from .answers import (
+    TAG,
+    contains,
+    find_problem,
+    fixed_parts,
+    hide,
+    in_other_form,
+    is_unchanged,
+    reveal,
+    tidy,
+    use_local_words,
+)
 from .client import Client, RequestFailed
 from .languages import LANGUAGES, Language, has_han
-from .model import Block, PdfglotError, Span
+from .model import Block, Keep, PdfglotError, Span
 from .progress import ProgressFile
 
 PROMPT = (
@@ -179,6 +190,7 @@ class Translator:
         names = [part for part in dict.fromkeys(fixed_parts(source)) if part.isalpha()]
         prompts = make_prompts(source, context, glossary, names, self.target)
         problem = fallback = None
+        unchanged, lost = 0, set()
         while prompts:
             prompt = prompts.pop(0)
             answer = self._answer(prompt, source)
@@ -187,10 +199,35 @@ class Translator:
                 if all(wanted in answer for wanted in glossary.values()):
                     return answer, None
                 fallback = fallback or answer  # correct, but not all terms were used
-            elif any(not contains(answer, name) for name in names):
+                continue
+            unchanged += is_unchanged(source, answer)
+            lost |= {
+                part
+                for part in fixed_parts(source)
+                if not contains(plain_answer(answer), part)
+                and not in_other_form(source, plain_answer(answer), part)
+            }
+            if any(not contains(answer, name) for name in names):
                 prompts.sort(key=lambda p: p.kind != "names")  # most likely to help, so next
             problem = problem or reason
+        if fallback is None and unchanged >= 2:
+            return source, None  # a name or a formula, there is nothing to translate
+        if fallback is None and lost:
+            fallback = self._with_hidden(source, lost)
         return (fallback, None) if fallback else (None, problem)
+
+    def _with_hidden(self, source: str, parts: set[str]) -> str | None:
+        """Translate with tags for the names that were lost, and put the names back."""
+        text, hidden = hide(source, parts)
+        if not re.search(r"[A-Za-z]{3}", TAG.sub("", text)):
+            return source  # nothing but names
+        for prompt in make_prompts(text, "", self._terms_in(text), [], self.target):
+            answer = self._answer(prompt, text)
+            if sorted(TAG.findall(answer)) == sorted(TAG.findall(text)):
+                answer = reveal(answer, hidden)
+                if not self._problem(prompt, source, answer):
+                    return answer
+        return None
 
     def translate_blocks(
         self, blocks: list[Block], progress: Callable[[int, int], None] = lambda done, total: None
@@ -208,7 +245,9 @@ class Translator:
         for block in blocks:
             answer = answers[block.source, block.context]
             block.problem = answer.problem
-            if answer.text is not None:
+            if answer.text == block.source:
+                block.keep = Keep.UNCHANGED
+            elif answer.text is not None:
                 block.translation = split_spans(answer.text, block)
         return all(answer.answered for answer in answers.values())
 
@@ -311,6 +350,10 @@ class Translator:
         if text is None or not self._drawable(text):
             return None
         return None if find_problem(source[0], text, self.target) else text
+
+
+def plain_answer(answer: str) -> str:
+    return TAG.sub(" ", answer).replace("I/O", "IO")
 
 
 def term_pattern(term: str) -> str:
