@@ -25,8 +25,8 @@ from .messages import in_chinese
 from .preferences import Preferences, data_folder
 from .render import Renderer
 from .sidebar import PANEL_CLASSES, IconBar, Panel
-from .viewer import PageData, Position, Viewer
-from .widgets import Button, Progress, Segments, line
+from .viewer import JOINED, SIDES, PageData, Position, Viewer
+from .widgets import Button, Grip, Progress, Segments, line
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -36,7 +36,14 @@ except ImportError:  # the app works without dropping files
 SIZES = (70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 180, 200)  # percent, of the interface
 LEAST = 860, 480  # the smallest window, at 100 %
 POLL = 25  # milliseconds between two looks at the core and the renderer
-MODES = [("both", "左右對照"), ("translation", "只看譯文"), ("original", "只看原文")]
+MODES = [
+    ("joined", "拼接對照"),
+    ("step", "同步對照"),
+    ("translation", "譯文"),
+    ("original", "原文"),
+]
+ICONS_WIDTH, LEAST_CENTRE = 62, 260  # at 100 %
+LEAST_COLUMNS = {"left": 210, "right": 250}
 
 
 class App:
@@ -97,7 +104,8 @@ class App:
         self.path: Path | None = None
         self.frames: list[tuple[float, float, float, float]] = []
         self.pages: dict[int, PageData] = {}
-        self.position = Position()
+        view = self.preferences.view
+        self.position = Position(mode=view if view in SIDES else JOINED)
         self.reviews: list[Review] = []
         self.finished: set[int] = set()
         self.active: dict[int, tuple[int, int]] = {}
@@ -568,9 +576,10 @@ class App:
         self.root.minsize(*map(px, LEAST))
         screen.colour_title(self.root, look.dark)
 
-        footer = tk.Frame(self.root, background=c.status)
+        footer = tk.Frame(self.root, background=c.bar)
         footer.pack(side="bottom", fill="x")
-        options = {"font": look.small, "background": c.status, "foreground": "white"}
+        line(self.root, look, "bottom")
+        options = {"font": look.small, "background": c.bar, "foreground": c.quiet}
         self.left_status = tk.Label(footer, **options)
         self.left_status.pack(side="left", padx=(px(14), px(20)), pady=px(3))
         self.middle_status = tk.Label(footer, **options)
@@ -583,15 +592,17 @@ class App:
         self.icons = IconBar(self.root, look, self.toggle_panel)
         self.icons.pack(side="left", fill="y")
         line(self.root, look, "left")
-        self.panel_holder = tk.Frame(self.root, background=c.side, width=px(240))
+        self.panel_holder = tk.Frame(self.root, background=c.side, width=1)
         self.panel_holder.pack_propagate(False)
-        self.panel_line = tk.Frame(self.root, background=c.line, width=1)
+        self.editor_holder: tk.Frame | None = None
+        self.panel_grip = self._grip(self.root, "left")
         self.current_panel: Panel | None = None
         self.centre = tk.Frame(self.root, background=c.centre)
         self.centre.pack(side="right", fill="both", expand=True)
         self._build_panel()
         if self.frames:
             self._build_document()
+            self._size_columns()
         else:
             self._build_welcome()
         self._refresh()
@@ -602,12 +613,13 @@ class App:
             self.current_panel = None
         if self.panel:
             self.panel_holder.pack(side="left", fill="y", before=self.centre)
-            self.panel_line.pack(side="left", fill="y", before=self.centre)
+            self.panel_grip.pack(side="left", fill="y", before=self.centre)
             self.current_panel = PANEL_CLASSES[self.panel](self.panel_holder, self, self.panel)
             self.current_panel.pack(fill="both", expand=True)
         else:
             self.panel_holder.pack_forget()
-            self.panel_line.pack_forget()
+            self.panel_grip.pack_forget()
+        self._size_columns()
 
     def _build_welcome(self) -> None:
         look, c = self.look, self.look.colours
@@ -658,11 +670,11 @@ class App:
             tab, text=self.path.name, font=look.text, background=c.centre, foreground=c.text,
         ).pack(side="left", padx=(px(16), px(8)), fill="y")  # fmt: skip
 
-        side = tk.Frame(self.centre, background=c.side, width=px(290))
-        side.pack(side="right", fill="y")
-        side.pack_propagate(False)
-        line(self.centre, look, "right")
-        self.editor = Editor(side, look, self.send)
+        self.editor_holder = tk.Frame(self.centre, background=c.side, width=1)
+        self.editor_holder.pack(side="right", fill="y")
+        self.editor_holder.pack_propagate(False)
+        self._grip(self.centre, "right").pack(side="right", fill="y")
+        self.editor = Editor(self.editor_holder, look, self.send)
         self.editor.pack(fill="both", expand=True)
         self.viewer = Viewer(
             self.centre, look, self.path, self.frames, self.pages, self.position,
@@ -672,7 +684,57 @@ class App:
         if self.position.selected:
             self._show_selected()
 
+    # ------------------------------------------------------------ columns
+
+    def _grip(self, parent: tk.Misc, name: str) -> Grip:
+        """The edge of the left or right column, to pull it wider. A double click undoes that."""
+        sign = 1 if name == "left" else -1
+
+        def start() -> None:
+            self.pulled = self._column_widths()[name]
+
+        def pull(distance: int) -> None:
+            self._pull_column(name, self.pulled + sign * distance / self.look.scale)
+
+        def reset() -> None:
+            self._pull_column(name, getattr(Preferences, name))
+
+        # The line belongs on the side of the pages
+        return Grip(parent, self.look, "right" if name == "left" else "left", start, pull, reset)
+
+    def _pull_column(self, name: str, width: float) -> None:
+        room = getattr(self.preferences, name) + self._spare_room()
+        setattr(self.preferences, name, round(max(min(width, room), LEAST_COLUMNS[name])))
+        self._size_columns()
+
+    def _spare_room(self) -> float:
+        """What the pages have more than they need."""
+        whole = self.root.winfo_width() / self.look.scale - ICONS_WIDTH - LEAST_CENTRE
+        return whole - sum(self._shown_columns().values())
+
+    def _shown_columns(self) -> dict[str, int]:
+        shown = {"left": self.panel, "right": self.editor_holder}
+        return {name: getattr(self.preferences, name) for name, on in shown.items() if on}
+
+    def _column_widths(self) -> dict[str, float]:
+        """The chosen widths, or less if the window is too small for them."""
+        widths, spare = dict(self._shown_columns()), self._spare_room()
+        for name in ("right", "left"):
+            if name in widths and spare < 0:
+                less = min(-spare, max(widths[name] - LEAST_COLUMNS[name], 0))
+                widths[name] -= less
+                spare += less
+        return widths
+
+    def _size_columns(self) -> None:
+        widths, px = self._column_widths(), self.look.px
+        if "left" in widths:
+            self.panel_holder.configure(width=px(widths["left"]))
+        if "right" in widths:
+            self.editor_holder.configure(width=px(widths["right"]))
+
     def _set_mode(self, mode: str) -> None:
+        self._setting("view", mode)
         self.viewer.set_mode(mode)
 
     def zoom(self, direction: int, at: tuple[int, int] | None = None) -> None:
@@ -722,6 +784,8 @@ class App:
     # ------------------------------------------------------------ monitors and mouse
 
     def _configured(self, event: tk.Event) -> None:
+        if event.widget is self.root:
+            self._size_columns()
         if event.widget is self.root and screen.scale_of(self.root) != self.scale:
             if not self.rescaling:
                 self.rescaling = self.root.after(120, self._rescale)
@@ -802,6 +866,6 @@ class App:
         self.send("quit")
         self.root.withdraw()
         for timer in self.root.tk.splitlist(self.root.tk.call("after", "info")):
-            self.root.after_cancel(timer)
+            self.root.tk.call("after", "cancel", timer)  # the widgets still own the commands
         self.process.join(15)  # it saves the work
         self.root.destroy()

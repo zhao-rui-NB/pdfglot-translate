@@ -23,6 +23,9 @@ class Preferences:
     bilingual: bool = True  # exported file: original left, translation right
     marks: bool = False
     zoom: int = 100  # percent, of the whole interface
+    view: str = "joined"  # how original and translation are shown, see viewer.SIDES
+    left: int = 240  # width of the columns, at a scale of 100 %
+    right: int = 290
     url: str = Settings.url
     model: str = ""  # empty: the only one that is loaded
     direction: str = "en>zh-TW"

@@ -1,4 +1,8 @@
-"""The pages, original and translation side by side. Both sides always move together."""
+"""The pages, original and translation side by side.
+
+Joined, every original and its translation are one wide sheet in one canvas, and moving it leads
+from one to the other. In step, each side has a canvas of its own that shows the same place.
+"""
 
 from __future__ import annotations
 
@@ -18,7 +22,9 @@ from .render import Job, Renderer
 from .widgets import ScrollBar
 
 ORIGINAL, TRANSLATION = "original", "translation"
-SIDES = {"both": (ORIGINAL, TRANSLATION), ORIGINAL: (ORIGINAL,), TRANSLATION: (TRANSLATION,)}
+JOINED, IN_STEP = "joined", "step"
+BOTH = ORIGINAL, TRANSLATION
+SIDES = {JOINED: BOTH, IN_STEP: BOTH, ORIGINAL: (ORIGINAL,), TRANSLATION: (TRANSLATION,)}
 ZOOMS = (0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0)
 POINT = 96 / 72  # pixels at 100 %
 WIDEST = 900  # a page that fits the window does not get wider than this
@@ -35,10 +41,11 @@ class PageData:
 class Position:
     """What is shown. It survives when the window is built again."""
 
-    mode: str = "both"
+    mode: str = JOINED
     zoom: float | None = None  # None: as wide as the window
     page: int = 1
     share: float = 0.0  # how much of the page is above the window
+    across: float = 0.5  # what is in the middle of the window, 0 is the left end, 1 the right
     selected: tuple[int, str] | None = None
 
 
@@ -64,24 +71,25 @@ class Viewer(tk.Frame):
         self.latest: dict[tuple[str, int], tuple] = {}  # last picture of a page, until a new one
         self.over: tuple[int, str] | None = None
         self.tops: list[int] = []
-        self.canvases: dict[str, tk.Canvas] = {}
+        self.canvases: list[tk.Canvas] = []
+        self.resizing: str | None = None
         self.down = ScrollBar(self, look, self._yview, ground=look.colours.centre)
         self.across = ScrollBar(self, look, self._xview, True, look.colours.centre)
         self.down.grid(row=0, column=2, sticky="ns")
         self.across.grid(row=1, column=0, columnspan=2, sticky="ew")
         self.rowconfigure(0, weight=1)
         self._make_canvases()
-        self.bind("<Configure>", lambda event: self.after_idle(self.arrange))
+        self.bind("<Configure>", self._resized)
 
     def _make_canvases(self) -> None:
-        """One canvas for each side that is shown, all with the same content region."""
-        for canvas in self.canvases.values():
+        for canvas in self.canvases:
             canvas.destroy()
-        self.canvases = {}
+        self.canvases = []
+        count = 1 if self.joined else len(self.sides)
         for column in (0, 1):
-            used = column < len(self.sides)
+            used = column < count
             self.columnconfigure(column, weight=int(used), uniform="side" if used else "")
-        for column, side in enumerate(self.sides):
+        for column in range(count):
             canvas = tk.Canvas(
                 self, background=self.look.colours.centre, highlightthickness=0, width=1, height=1,
                 xscrollincrement=1, yscrollincrement=1, takefocus=True,
@@ -91,17 +99,17 @@ class Viewer(tk.Frame):
             canvas.bind("<Button-2>", self._press)
             canvas.bind("<B1-Motion>", self._drag)
             canvas.bind("<B2-Motion>", self._drag)
-            canvas.bind("<ButtonRelease-1>", lambda event, s=side: self._release(event, s))
-            canvas.bind("<ButtonRelease-2>", lambda event: self._release(event, None))
-            canvas.bind("<Motion>", lambda event, s=side: self._set_over(self._find(event, s)))
+            canvas.bind("<ButtonRelease-1>", lambda event: self._release(event, True))
+            canvas.bind("<ButtonRelease-2>", lambda event: self._release(event, False))
+            canvas.bind("<Motion>", lambda event: self._set_over(self._find(event)))
             canvas.bind("<Leave>", lambda event: self._set_over(None))
             for key, share in (("Next", 0.9), ("space", 0.9), ("Prior", -0.9), ("Down", 0.1),
                                ("Up", -0.1)):  # fmt: skip
                 canvas.bind(f"<{key}>", lambda event, s=share: self.scroll(s))
             canvas.bind("<Home>", lambda event: self.go_to(1))
             canvas.bind("<End>", lambda event: self.go_to(len(self.frames)))
-            self.canvases[side] = canvas
-        self.canvas = self.canvases[self.sides[0]]  # to ask where things are
+            self.canvases.append(canvas)
+        self.canvas = self.canvases[0]  # to ask where things are
         self.canvas.configure(xscrollcommand=self._scrolled_across, yscrollcommand=self.down.set)
 
     # ------------------------------------------------------------ geometry
@@ -110,12 +118,39 @@ class Viewer(tk.Frame):
     def sides(self) -> tuple[str, ...]:
         return SIDES[self.position.mode]
 
+    @property
+    def joined(self) -> bool:
+        return self.position.mode == JOINED
+
+    def _canvas(self, side: str) -> tk.Canvas:
+        return self.canvas if self.joined else self.canvases[self.sides.index(side)]
+
+    def _side(self, event: tk.Event, number: int) -> str:
+        """The side of the page that the mouse is on."""
+        if self.joined:
+            seam = self._left(number, TRANSLATION)
+            return TRANSLATION if self.canvas.canvasx(event.x) >= seam else ORIGINAL
+        return self.sides[self.canvases.index(event.widget)]
+
     def _size(self, number: int) -> tuple[int, int]:
         x0, top, x1, bottom = self.frames[number - 1]
         return round((x1 - x0) * self.scale), round((bottom - top) * self.scale)
 
+    def _resized(self, event: tk.Event) -> None:
+        """While an edge is being pulled, wait until it rests."""
+        if self.resizing:
+            self.after_cancel(self.resizing)
+        self.resizing = self.after(80 if self.tops else 1, self.arrange)
+
+    def destroy(self) -> None:
+        if self.resizing:
+            self.after_cancel(self.resizing)
+            self.resizing = None
+        super().destroy()
+
     def arrange(self) -> None:
         """Work out where every page is, and stay at the same place of the document."""
+        self.resizing = None
         self.update_idletasks()
         px, width = self.look.px, self.canvas.winfo_width()
         if width < px(50):
@@ -125,19 +160,18 @@ class Viewer(tk.Frame):
         if self.position.zoom:
             self.scale = self.position.zoom * POINT * self.look.monitor
         else:
-            self.scale = max(min(width - 2 * self.pad, px(WIDEST)), px(120)) / usual
+            room = (width - 2 * self.pad) / self._halves()
+            self.scale = max(min(room, px(WIDEST)), px(120)) / usual
         self.tops, y, widest = [], self.pad, 0
         for number in range(1, len(self.frames) + 1):
             self.tops.append(y)
             page_width, height = self._size(number)
-            widest = max(widest, page_width)
+            widest = max(widest, page_width * self._halves())
             y += self.label + height + self.pad
-        before = self.canvas.xview()
         self.whole, self.height = max(widest + 2 * self.pad, width), y
-        for canvas in self.canvases.values():
+        for canvas in self.canvases:
             canvas.configure(scrollregion=(0, 0, self.whole, y))
-        middle = sum(before) / 2 if before != (0.0, 1.0) else 0.5
-        self._xview("moveto", str(max(middle - width / self.whole / 2, 0)))
+        self._xview("moveto", str(max(self.position.across - width / self.whole / 2, 0)))
         self._move_to(self.position.page, self.position.share)
 
     def _scrolled_across(self, first: str, last: str) -> None:
@@ -147,8 +181,14 @@ class Viewer(tk.Frame):
         else:
             self.across.grid_remove()
 
-    def _left(self, number: int) -> int:
-        return (self.whole - self._size(number)[0]) // 2
+    def _halves(self) -> int:
+        """How many pages lie side by side in one canvas."""
+        return 2 if self.joined else 1
+
+    def _left(self, number: int, side: str = ORIGINAL) -> int:
+        width = self._size(number)[0]
+        left = (self.whole - width * self._halves()) // 2
+        return left + width if self.joined and side == TRANSLATION else left
 
     def _move_to(self, number: int, share: float) -> None:
         y = self.tops[number - 1] + share * (self.label + self._size(number)[1])
@@ -164,13 +204,14 @@ class Viewer(tk.Frame):
         self.on_move()
 
     def _yview(self, *where: str) -> None:
-        for canvas in self.canvases.values():
+        for canvas in self.canvases:
             canvas.yview(*where)
         self._moved()
 
     def _xview(self, *where: str) -> None:
-        for canvas in self.canvases.values():
+        for canvas in self.canvases:
             canvas.xview(*where)
+        self.position.across = sum(self.canvas.xview()) / 2
 
     def visible(self) -> list[int]:
         """The numbers of the pages in the window, the one in the middle first."""
@@ -197,7 +238,12 @@ class Viewer(tk.Frame):
         self._move_to(number, 0)
 
     def set_mode(self, mode: str) -> None:
-        self.position.mode = mode
+        """Change what is shown, and stay at the same place of the page."""
+        was_joined, self.position.mode = self.joined, mode
+        if was_joined and not self.joined:
+            self.position.across = self.position.across * 2 % 1
+        elif self.joined and not was_joined:
+            self.position.across /= 2
         self._make_canvases()
         self.arrange()
 
@@ -245,7 +291,18 @@ class Viewer(tk.Frame):
                     self.label + self._size(number)[1]
                 )
                 self._move_to(number, share)
+            self._reveal_across(number, view)
         self.draw()
+
+    def _reveal_across(self, number: int, view: BlockView) -> None:
+        """Move sideways if the start of the block is not visible on any side."""
+        first, width = self.canvas.canvasx(0), self.canvas.winfo_width()
+        for side in self.sides:
+            offset = (self._box(view, side)[0] - self.frames[number - 1][0]) * self.scale
+            x = self._left(number, side) + offset
+            if first <= x < first + 0.8 * width:
+                return
+        self._xview("moveto", str(max(x - 0.2 * width, 0) / self.whole))
 
     # ------------------------------------------------------------ blocks
 
@@ -253,14 +310,15 @@ class Viewer(tk.Frame):
         page = self.pages.get(number)
         return next((v for v in page.views if v.id == name), None) if page else None
 
-    def _find(self, event: tk.Event, side: str) -> tuple[int, str] | None:
+    def _find(self, event: tk.Event) -> tuple[int, str] | None:
         """The smallest block at the mouse, so that a cell is found before its table."""
         if not self.tops:
             return None
         x, y = self.canvas.canvasx(event.x), self.canvas.canvasy(event.y)
         number = max(bisect_right(self.tops, y), 1)
         page, frame = self.pages.get(number), self.frames[number - 1]
-        a = (x - self._left(number)) / self.scale + frame[0]
+        side = self._side(event, number)
+        a = (x - self._left(number, side)) / self.scale + frame[0]
         b = (y - self.tops[number - 1] - self.label) / self.scale + frame[1]
         found = []
         for view in page.views if page else ():
@@ -289,17 +347,17 @@ class Viewer(tk.Frame):
             self._xview("moveto", str(max(left + x - event.x, 0) / self.whole))
             self._yview("moveto", str(max(top + y - event.y, 0) / self.height))
 
-    def _release(self, event: tk.Event, side: str | None) -> None:
+    def _release(self, event: tk.Event, choose: bool) -> None:
         """A press without a movement chooses a block."""
         event.widget["cursor"] = "hand2" if self.over else ""
-        found = side and not self.dragged and self._find(event, side)
+        found = choose and not self.dragged and self._find(event)
         if found:
             self.on_pick(*found)
 
     def _set_over(self, found: tuple[int, str] | None) -> None:
         if found != self.over:
             self.over = found
-            for canvas in self.canvases.values():
+            for canvas in self.canvases:
                 canvas["cursor"] = "hand2" if found else ""
             self.draw()
 
@@ -308,10 +366,12 @@ class Viewer(tk.Frame):
     def draw(self) -> None:
         if not self.tops:
             return
-        for canvas in self.canvases.values():
+        for canvas in self.canvases:
             canvas.delete("all")
         jobs, visible = [], self.visible()
         for number in visible:
+            for canvas in self.canvases:
+                self._draw_shadow(number, canvas)
             for side in self.sides:
                 self._draw_page(number, side, jobs)
         for number in (max(visible) + 1, min(visible) - 1):  # the next ones, to be ready
@@ -337,9 +397,19 @@ class Viewer(tk.Frame):
         old = self.latest.get((side, number))
         return self.pictures.get(old) if old and old[3] == key[3] else None
 
+    def _draw_shadow(self, number: int, canvas: tk.Canvas) -> None:
+        left, top = self._left(number), self.tops[number - 1] + self.label
+        width, height = self._size(number)
+        width *= self._halves()
+        for grow, share in ((3, 0.05), (2, 0.1), (1, 0.2)):
+            canvas.create_rectangle(
+                left - grow, top - grow + 1, left + width + grow, top + height + grow + 1, width=0,
+                fill=mix(self.look.colours.centre, "#000000", share),
+            )  # fmt: skip
+
     def _draw_page(self, number: int, side: str, jobs: list[Job]) -> None:
-        look, canvas = self.look, self.canvases[side]
-        left, top = self._left(number), self.tops[number - 1]
+        look, canvas = self.look, self._canvas(side)
+        left, top = self._left(number, side), self.tops[number - 1]
         width, height = self._size(number)
         title = "原文" if side == ORIGINAL else "譯文"
         page = self.pages.get(number)
@@ -348,15 +418,12 @@ class Viewer(tk.Frame):
         canvas.create_text(left, top + self.label / 2, text=f"第 {number} 頁　{title}",
                            font=look.text, fill=look.colours.quiet, anchor="w")  # fmt: skip
         top += self.label
-        for grow, share in ((3, 0.05), (2, 0.1), (1, 0.2)):  # a soft shadow
-            canvas.create_rectangle(
-                left - grow, top - grow + 1, left + width + grow, top + height + grow + 1, width=0,
-                fill=mix(look.colours.centre, "#000000", share),
-            )  # fmt: skip
         canvas.create_rectangle(left, top, left + width, top + height, width=0, fill="white")
         picture = self._picture(number, side, jobs)
         if picture:
             canvas.create_image(left, top, image=picture, anchor="nw")
+        if self.joined and side == TRANSLATION:
+            canvas.create_line(left, top, left, top + height, fill="#d5d8dd")
         for view in page.views if page else ():
             self._draw_mark(view, side, left, top)
 
@@ -383,7 +450,7 @@ class Viewer(tk.Frame):
             left + (box[2] - frame[0] + 3) * self.scale,
             top + (box[3] - frame[1] + 2) * self.scale,
         )
-        self.canvases[side].create_rectangle(
+        self._canvas(side).create_rectangle(
             x0, y0, x1, y1, outline=colour, width=self.look.px(width), dash=dash
         )
 
@@ -393,7 +460,7 @@ class Viewer(tk.Frame):
         while not self.renderer.finished.empty():
             key, picture = self.renderer.finished.get()
             if picture:
-                self.pictures[key] = ImageTk.PhotoImage(picture)
+                self.pictures[key] = ImageTk.PhotoImage(picture, master=self)
                 new = True
         if new:
             self.draw()

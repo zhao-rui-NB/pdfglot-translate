@@ -11,7 +11,6 @@ from pdfglot.client import is_local
 from pdfglot.model import PdfglotError
 from pdfglot.translate import load_glossary
 
-from . import screen
 from .look import BADGE, FOCUS, Look
 from .messages import in_chinese
 from .widgets import (
@@ -23,6 +22,7 @@ from .widgets import (
     RowList,
     ScrollArea,
     Segments,
+    Tip,
     follow_keyboard,
 )
 
@@ -101,44 +101,6 @@ class IconBar(tk.Frame):
                 button.create_text(x, y, text=text, font=look.small, fill="white")
 
 
-class Tip:
-    """The name of an icon, shown while the mouse rests on it."""
-
-    def __init__(self, widget: tk.Widget, look: Look, text: str):
-        self.widget, self.look, self.text = widget, look, text
-        self.window: tk.Toplevel | None = None
-        self.timer: str | None = None
-        widget.bind("<Enter>", self._wait, add=True)
-        for event in ("<Leave>", "<Button-1>", "<Destroy>"):
-            widget.bind(event, self._hide, add=True)
-
-    def _wait(self, event: tk.Event) -> None:
-        self.timer = self.widget.after(500, self._show)
-
-    def _show(self) -> None:
-        self.timer = None
-        c, px = self.look.colours, self.look.px
-        self.window = tk.Toplevel(self.widget)
-        self.window.overrideredirect(True)
-        tk.Label(
-            self.window, text=self.text, font=self.look.text, background=c.field,
-            foreground=c.text, padx=px(8), pady=px(4), highlightthickness=1,
-            highlightbackground=c.field,
-        ).pack()  # fmt: skip
-        x = self.widget.winfo_rootx() + self.widget.winfo_width() + px(4)
-        self.window.geometry(f"+{x}+{self.widget.winfo_rooty() + px(10)}")
-        self.window.update_idletasks()
-        screen.round_corners(self.window)
-
-    def _hide(self, event: tk.Event) -> None:
-        if self.timer:
-            self.widget.after_cancel(self.timer)
-            self.timer = None
-        if self.window:
-            self.window.destroy()
-            self.window = None
-
-
 class Panel(tk.Frame):
     """Basis of all panels. ``refresh`` is called when something of the app has changed."""
 
@@ -194,16 +156,17 @@ class FilesPanel(Panel):
         failed = app.failed_pages()
         rows = []
         for number in range(1, len(app.frames) + 1):
-            note, colour = "", ""
+            note = sign = hint = colour = ""
             if number in failed:
-                note, colour = f"{failed[number]} 段需要查看", c.warn
+                note, sign, colour = f"{failed[number]} 段", "review", c.warn
+                hint = f"有 {failed[number]} 段需要查看"
             elif number in app.finished:
-                note = "完成"
+                sign, hint = "done", "完成"
             elif number in app.active:
-                note, colour = "翻譯中 {} / {}".format(*app.active[number]), c.changed
+                note, sign, hint = "{} / {}".format(*app.active[number]), "working", "翻譯中"
             elif app.running and number in app.wanted:
-                note = "等待"
-            rows.append(Row(number, f"第 {number} 頁", note, colour))
+                sign, hint = "waiting", "等待翻譯"
+            rows.append(Row(number, f"第 {number} 頁", note, colour, sign=sign, hint=hint))
         self.pages.show(rows, app.position.page)
 
     def moved(self) -> None:
@@ -326,7 +289,7 @@ class SettingsPanel(Panel):
         marks = [("on", "顯示"), ("off", "不顯示")]
         current = "on" if preferences.marks else "off"
         self._add(Segments(self, look, marks, current, app.set_marks), 4)
-        hint = "綠色是已翻譯，藍色是你改過的，橘色虛線是沒有翻成的，灰色虛線是保留原文的。"
+        hint = "藍色是已翻譯，紫色是你改過的，橘色虛線是沒有翻成的，灰色虛線是保留原文的。"
         self._add(Paragraph(self, look, hint, c.quiet), 8)
 
 

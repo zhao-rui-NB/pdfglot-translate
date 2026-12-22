@@ -28,26 +28,29 @@ class Colours:
     field: str
     edge: str
     thumb: str
-    status: str = "#0b5d63"
+    done: str
 
 
 LIGHT = Colours(
-    bar="#ececea", side="#f6f6f4", centre="#e3e4e2", line="#cfd1ce", text="#1d2324",
-    quiet="#505a5b", hover="#dddfdc", accent="#0b5d63", on_accent="#ffffff", link="#0b5d63",
-    changed="#1d4fb8", warn="#8a3c05", field="#ffffff", edge="#b4bbb9", thumb="#b9bebc",
+    bar="#eff1f4", side="#f8f9fb", centre="#e3e6eb", line="#d2d6dd", text="#1e2329",
+    quiet="#555e6a", hover="#e2e6ec", accent="#1766c2", on_accent="#ffffff", link="#155cb0",
+    changed="#7434b8", warn="#8a3c05", field="#ffffff", edge="#b9bfc9", thumb="#b9bfc9",
+    done="#1f8a4c",
 )  # fmt: skip
 DARK = Colours(
-    bar="#181a1b", side="#1f2223", centre="#2b2f30", line="#3a3f40", text="#e4e8e7",
-    quiet="#a9b3b2", hover="#33393a", accent="#1b7d83", on_accent="#ffffff", link="#79ccd0",
-    changed="#9dbcff", warn="#ffb978", field="#2b2f30", edge="#4d5657", thumb="#525b5c",
+    bar="#17191d", side="#1e2126", centre="#292d33", line="#383d45", text="#e4e7ec",
+    quiet="#a7afbb", hover="#31363e", accent="#2a72c8", on_accent="#ffffff", link="#82b8fa",
+    changed="#cba8ff", warn="#ffb978", field="#2a2e35", edge="#4b525d", thumb="#525a66",
+    done="#4cc38a",
 )  # fmt: skip
 
 # Marks on the pages, which are white in both themes
-SELECTED, FAILED, KEPT, CHANGED, TRANSLATED = "#c26a08", "#b45309", "#5d6868", "#1d4fb8", "#0b7a70"
+SELECTED, FAILED, KEPT, CHANGED, TRANSLATED = "#c26a08", "#b45309", "#616975", "#7434b8", "#1766c2"
 FOCUS, BADGE = "#e08a1e", "#a34a08"
 FAMILY = "Microsoft JhengHei UI"
 RADIUS = 6  # of all controls
 KEPT_PICTURES = 500
+SIGN, SIGN_STEPS = 18, 24  # size of the sign for the state of a page, steps of its movement
 
 
 def mix(colour: str, other: str, share: float) -> str:
@@ -126,6 +129,36 @@ def draw_icon(name: str, pixels: int, thickness: float = 1.6) -> Image.Image:
     return image.resize((pixels, pixels), Image.Resampling.LANCZOS)
 
 
+def draw_sign(name: str, share: float, pixels: int) -> Image.Image:
+    """The state of a page as a mask. ``share`` is how far its movement has come, 0 to 1."""
+    unit = 4 * pixels / 24
+    image = Image.new("L", (4 * pixels, 4 * pixels))
+    draw = ImageDraw.Draw(image)
+    ring, width = [4 * unit, 4 * unit, 20 * unit, 20 * unit], round(2.4 * unit)
+    if name == "waiting":
+        draw.ellipse([6 * unit, 6 * unit, 18 * unit, 18 * unit], outline=255, width=width)
+    elif name == "working":  # part of a ring that turns
+        draw.ellipse(ring, outline=70, width=width)
+        draw.arc(ring, 360 * share - 90, 360 * share + 10, fill=255, width=width)
+    elif name == "done":  # a tick that is written from left to right
+        a, b, c = (5, 12.5), (10, 17.5), (19.5, 7)
+        first = min(share / 0.35, 1)
+        second = max((share - 0.35) / 0.65, 0)
+        points = [a, (a[0] + (b[0] - a[0]) * first, a[1] + (b[1] - a[1]) * first)]
+        if second:
+            points.append((b[0] + (c[0] - b[0]) * second, b[1] + (c[1] - b[1]) * second))
+        points = [(x * unit, y * unit) for x, y in points]
+        draw.line(points, fill=255, width=round(2.8 * unit), joint="curve")
+        for x, y in points:
+            r = 1.4 * unit
+            draw.ellipse((x - r, y - r, x + r, y + r), fill=255)
+    elif name == "review":  # an exclamation mark cut out of a disc
+        draw.ellipse([3 * unit, 3 * unit, 21 * unit, 21 * unit], fill=255)
+        draw.rounded_rectangle([10.8 * unit, 7 * unit, 13.2 * unit, 13.6 * unit], unit, fill=0)
+        draw.ellipse([10.6 * unit, 15.2 * unit, 13.4 * unit, 18 * unit], fill=0)
+    return image.resize((pixels, pixels), Image.Resampling.LANCZOS)
+
+
 def app_icon(root: tk.Misc) -> ImageTk.PhotoImage:
     mask = Image.new("L", (256, 256))
     ImageDraw.Draw(mask).rounded_rectangle((8, 8, 247, 247), 48, fill=255)
@@ -164,14 +197,24 @@ class Look:
             self._pictures[key] = ImageTk.PhotoImage(draw(), master=self.root)
         return self._pictures[key]
 
-    def icon(self, name: str, colour: str, size: int = 25) -> ImageTk.PhotoImage:
-        def draw() -> Image.Image:
-            mask = draw_icon(name, self.px(size))
+    def _coloured(self, key: tuple, colour: str, draw: Callable) -> ImageTk.PhotoImage:
+        def paint() -> Image.Image:
+            mask = draw()
             picture = Image.new("RGBA", mask.size, colour)
             picture.putalpha(mask)
             return picture
 
-        return self._picture((name, colour, size), draw)
+        return self._picture((*key, colour), paint)
+
+    def icon(self, name: str, colour: str, size: int = 25) -> ImageTk.PhotoImage:
+        return self._coloured((name, size), colour, lambda: draw_icon(name, self.px(size)))
+
+    def sign(self, name: str, share: float = 1) -> ImageTk.PhotoImage:
+        """The state of a page. There are few steps, so that they are drawn only once."""
+        c, share = self.colours, round(share * SIGN_STEPS) / SIGN_STEPS
+        colour = {"waiting": c.quiet, "working": c.link, "done": c.done, "review": FOCUS}[name]
+        key = "sign", name, share
+        return self._coloured(key, colour, lambda: draw_sign(name, share, self.px(SIGN)))
 
     def rounded(
         self,

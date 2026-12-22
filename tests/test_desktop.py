@@ -12,6 +12,7 @@ from conftest import PAGE, add_fonts
 
 pytest.importorskip("pdfglot_desktop", reason="the desktop app is not installed")
 app_module = pytest.importorskip("pdfglot_desktop.app")
+from pdfglot_desktop.widgets import Row, RowList  # noqa: E402
 
 if sys.platform == "linux" and not os.environ.get("DISPLAY"):
     pytest.skip("there is no display", allow_module_level=True)
@@ -119,27 +120,68 @@ def test_broken_file(app, tmp_path):
     assert app.path is None
 
 
-def test_moving_enlarged_pages(app, make_pdf):
+class At:
+    """The mouse at a point of a canvas."""
+
+    def __init__(self, widget, x, y):
+        self.widget, self.x, self.y = widget, round(x), round(y)
+
+
+@pytest.mark.parametrize("mode", ["joined", "step"])
+def test_moving_enlarged_pages(app, make_pdf, mode):
     open_and_translate(app, make_pdf(PAGE, prepare=add_fonts))
+    app._set_mode(mode)
     for _ in range(12):
         app.zoom(1)
     app.root.update()
     viewer = app.viewer
-    canvas = viewer.canvases["original"]
+    canvas = viewer.canvases[0]
     before = canvas.canvasx(0), canvas.canvasy(0)
-
-    class At:
-        widget = canvas
-
-        def __init__(self, x, y):
-            self.x, self.y = x, y
-
-    viewer._press(At(200, 200))
-    viewer._drag(At(160, 170))
-    viewer._release(At(160, 170), "original")
-    for canvas in viewer.canvases.values():
+    viewer._press(At(canvas, 200, 200))
+    viewer._drag(At(canvas, 160, 170))
+    viewer._release(At(canvas, 160, 170), True)
+    assert len(viewer.canvases) == (1 if mode == "joined" else 2)
+    for canvas in viewer.canvases:
         assert (canvas.canvasx(0), canvas.canvasy(0)) == (before[0] + 40, before[1] + 30)
     assert app.position.selected is None  # moving is not choosing
+
+
+def test_joined_pages_are_one_sheet(app, make_pdf):
+    open_and_translate(app, make_pdf(PAGE, prepare=add_fonts))
+    app.root.update()
+    viewer, view = app.viewer, next(v for v in views(app) if v.state == "translated")
+    canvas = viewer.canvas
+    assert viewer._left(1, "translation") == viewer._left(1) + viewer._size(1)[0]
+    for side in ("original", "translation"):  # both halves can be clicked
+        app.position.selected = None
+        box, frame = viewer._box(view, side), app.frames[0]
+        x = viewer._left(1, side) + (box[0] + 2 - frame[0]) * viewer.scale
+        y = viewer.tops[0] + viewer.label + ((box[1] + box[3]) / 2 - frame[1]) * viewer.scale
+        point = At(canvas, x - canvas.canvasx(0), y - canvas.canvasy(0))
+        viewer._press(point)
+        viewer._release(point, True)
+        assert app.position.selected == (1, view.id)
+    for _ in range(12):
+        app.zoom(1)
+    viewer._xview("moveto", "0")
+    seam = viewer._left(1, "translation")
+    assert seam > canvas.winfo_width()  # at the left end there is only the original
+    viewer._xview("moveto", "1")
+    assert canvas.canvasx(0) > seam - 1  # and at the right end only the translation
+
+
+def test_width_of_the_columns(app, make_pdf):
+    open_and_translate(app, make_pdf(PAGE, prepare=add_fonts))
+    app.root.update()
+    for name, holder in (("left", app.panel_holder), ("right", app.editor_holder)):
+        before = holder.winfo_width()
+        app._pull_column(name, 5000)
+        app.root.update()
+        assert holder.winfo_width() >= before
+        assert app.viewer.winfo_width() >= app.look.px(250)
+        app._pull_column(name, 1)
+        app.root.update()
+        assert app.look.px(200) < holder.winfo_width() <= before
 
 
 def test_size_of_the_interface(app, make_pdf):
@@ -157,3 +199,17 @@ def test_size_of_the_interface(app, make_pdf):
     app.zoom_all(0)
     app.root.update()
     assert app.look.text.metrics("linespace") == small
+
+
+def test_signs_move_only_when_they_change(app):
+    pages = RowList(app.root, app.look)
+    pages.place(x=0, y=0, width=200, height=200)
+    app.root.update()
+    pages.show([Row(1, "1", sign="done"), Row(2, "2", sign="working")])
+    assert not pages.changed  # it was finished before the list was made
+    assert pages.timer  # the ring turns
+    pages.show([Row(1, "1", sign="done"), Row(2, "2", sign="done")])
+    assert list(pages.changed) == [2]
+    wait(app, lambda: not pages.timer, 5)
+    assert not pages.changed
+    pages.destroy()

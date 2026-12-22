@@ -5,9 +5,14 @@ from __future__ import annotations
 import tkinter as tk
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from math import pi, sin
+from time import monotonic
 
 from . import screen
-from .look import FOCUS, Look, mix
+from .look import FOCUS, SIGN, Look, mix
+
+TURN = 1.1  # seconds for one turn of the ring
+MOVES = {"done": 0.45, "review": 0.4}  # signs that move once when they appear, in seconds
 
 
 class Rounded(tk.Canvas):
@@ -383,6 +388,53 @@ class ScrollArea(tk.Frame):
             self.canvas.yview_scroll(round(steps * 60), "units")
 
 
+class Tip:
+    """A few words about a thing, shown while the mouse rests on it."""
+
+    def __init__(self, widget: tk.Widget, look: Look, text: str = ""):
+        self.widget, self.look, self.text = widget, look, text
+        self.at: tuple[int, int] | None = None  # in the widget, or else to the right of it
+        self.window: tk.Toplevel | None = None
+        self.timer: str | None = None
+        widget.bind("<Enter>", lambda event: self._wait(), add=True)
+        for event in ("<Leave>", "<Button-1>", "<Destroy>"):
+            widget.bind(event, lambda event: self._hide(), add=True)
+
+    def change(self, text: str, at: tuple[int, int]) -> None:
+        """For a widget that has many things to explain."""
+        if (text, at) != (self.text, self.at):
+            self._hide()
+            self.text, self.at = text, at
+            self._wait()
+
+    def _wait(self) -> None:
+        if self.text and not self.timer and not self.window:
+            self.timer = self.widget.after(500, self._show)
+
+    def _show(self) -> None:
+        self.timer = None
+        c, px, widget = self.look.colours, self.look.px, self.widget
+        self.window = tk.Toplevel(widget)
+        self.window.overrideredirect(True)
+        tk.Label(
+            self.window, text=self.text, font=self.look.text, background=c.field,
+            foreground=c.text, padx=px(8), pady=px(4), highlightthickness=1,
+            highlightbackground=c.field,
+        ).pack()  # fmt: skip
+        x, y = self.at or (widget.winfo_width() + px(4), px(10))
+        self.window.geometry(f"+{widget.winfo_rootx() + x}+{widget.winfo_rooty() + y}")
+        self.window.update_idletasks()
+        screen.round_corners(self.window)
+
+    def _hide(self) -> None:
+        if self.timer:
+            self.widget.after_cancel(self.timer)
+            self.timer = None
+        if self.window:
+            self.window.destroy()
+            self.window = None
+
+
 @dataclass(frozen=True)
 class Row:
     key: object
@@ -390,6 +442,8 @@ class Row:
     note: str = ""
     note_colour: str = ""
     heading: bool = False
+    sign: str = ""  # see Look.sign
+    hint: str = ""  # what the sign means
 
 
 class RowList(tk.Frame):
@@ -410,6 +464,9 @@ class RowList(tk.Frame):
         self.rows: Sequence[Row] = ()
         self.current: object = None
         self.top, self.over = 0, -1
+        self.changed: dict[object, float] = {}  # when a row got its new sign
+        self.signs: list[tuple[int, Row, int, int]] = []  # the visible ones on the canvas
+        self.timer: str | None = None
         self.height = look.px(50 if two_lines else 32)
         self.canvas = tk.Canvas(
             self, background=self.ground, highlightthickness=0, width=1, height=1
@@ -417,13 +474,18 @@ class RowList(tk.Frame):
         self.bar = ScrollBar(self, look, self._yview)
         self.bar.pack(side="right", fill="y")
         self.canvas.pack(side="left", fill="both", expand=True)
-        self.canvas.bind("<Configure>", lambda event: self.draw())
+        self.canvas.bind("<Configure>", self._first_size)
+        self.tip = Tip(self.canvas, look)
         if pick:
             self.canvas.bind("<Button-1>", self._press)
-            self.canvas.bind("<Motion>", lambda event: self._hover(self._row_at(event.y)))
+            self.canvas.bind("<Motion>", self._move)
             self.canvas.bind("<Leave>", lambda event: self._hover(-1))
 
     def show(self, rows: Sequence[Row], current: object = None) -> None:
+        before = {row.key: row.sign for row in self.rows}
+        for row in rows:
+            if row.sign in MOVES and before.get(row.key, row.sign) != row.sign:
+                self.changed[row.key] = monotonic()
         self.rows, self.current = rows, current
         self.draw()
 
@@ -436,6 +498,11 @@ class RowList(tk.Frame):
                 self.top = min(max(self.top, y + self.height - room), y)
                 break
         self.draw()
+
+    def _first_size(self, event: tk.Event) -> None:
+        """A new list starts at the current row. Later sizes only have to be drawn."""
+        self.canvas.bind("<Configure>", lambda event: self.draw())
+        self.reveal(self.current)
 
     def _limit(self) -> int:
         return max(len(self.rows) * self.height - self.canvas.winfo_height(), 0)
@@ -457,6 +524,14 @@ class RowList(tk.Frame):
         if index >= 0:
             self.pick(self.rows[index].key)
 
+    def _move(self, event: tk.Event) -> None:
+        index = self._row_at(event.y)
+        self._hover(index)
+        x = self.canvas.winfo_width() - self.look.px(14 + SIGN)
+        on_sign = index >= 0 and event.x >= x
+        y = (index + 1) * self.height - self.top
+        self.tip.change(self.rows[index].hint if on_sign else "", (x, y))
+
     def _hover(self, index: int) -> None:
         if index != self.over:
             self.over = index
@@ -468,7 +543,7 @@ class RowList(tk.Frame):
         canvas.delete("all")
         canvas["cursor"] = "hand2" if self.over >= 0 else ""
         width, height, side = canvas.winfo_width(), canvas.winfo_height(), px(6)
-        self.shapes = []
+        self.shapes, self.signs = [], []
         for index in range(self.top // self.height, len(self.rows)):
             y = index * self.height - self.top
             if y >= height:
@@ -499,14 +574,51 @@ class RowList(tk.Frame):
                 canvas.create_line(left, y + self.height - 1, width - left, y + self.height - 1,
                                    fill=c.line)  # fmt: skip
             else:
+                right = width - left
+                if row.sign:
+                    item = canvas.create_image(right - px(SIGN) // 2, middle)
+                    self.signs.append((item, row, right - px(SIGN) // 2, middle))
+                    right -= px(SIGN + 7)
                 note = shorten(row.note, font, width // 2)
                 canvas.create_text(
-                    width - left, middle, text=note, font=font, fill=note_colour, anchor="e"
+                    right, middle, text=note, font=font, fill=note_colour, anchor="e"
                 )
-                text = shorten(row.text, font, width - 2 * left - font.measure(note) - px(8))
+                text = shorten(row.text, font, right - left - font.measure(note) - px(8))
                 canvas.create_text(left, middle, text=text, font=font, fill=c.text, anchor="w")
         whole = max(len(self.rows) * self.height, 1)
         self.bar.set(str(self.top / whole), str(min((self.top + height) / whole, 1)))
+        self._draw_signs()
+
+    def _draw_signs(self) -> None:
+        """Only the signs are drawn again while one moves, and nothing when all are at rest."""
+        now, moving, self.pictures = monotonic(), False, []
+        for item, row, x, y in self.signs:
+            share = 1.0
+            if row.sign == "working":
+                share = now / TURN % 1
+                moving = True
+            elif row.key in self.changed:
+                share = (now - self.changed[row.key]) / MOVES.get(row.sign, 1)
+                if share >= 1:
+                    share = 1.0
+                    del self.changed[row.key]
+                else:
+                    moving = True
+            if row.sign == "review":  # one small jump
+                y -= round(self.look.px(5) * sin(pi * share))
+            picture = self.look.sign(row.sign, 1 if row.sign == "review" else share)
+            self.pictures.append(picture)
+            self.canvas.itemconfigure(item, image=picture)
+            self.canvas.coords(item, x, y)
+        if self.timer:
+            self.after_cancel(self.timer)
+        self.timer = self.after(40, self._draw_signs) if moving else None
+
+    def destroy(self) -> None:
+        if self.timer:
+            self.after_cancel(self.timer)
+            self.timer = None
+        super().destroy()
 
 
 def shorten(text: str, font, width: int) -> str:
@@ -575,13 +687,60 @@ class Progress(tk.Canvas):
         self.share = share
         self.delete("all")
         if share is not None:
-            (width, height), ground = self.size, str(self["background"])
-            track = mix(ground, "#ffffff", 0.3)
-            self.track = self.look.rounded(width, height, track, ground, radius=3)
+            c, (width, height), ground = self.look.colours, self.size, str(self["background"])
+            self.track = self.look.rounded(width, height, c.edge, ground, radius=3)
             self.create_image(0, 0, image=self.track, anchor="nw")
             done = max(round(width * share), height)
-            self.bar = self.look.rounded(done, height, "#ffffff", track, radius=3)
+            self.bar = self.look.rounded(done, height, c.accent, c.edge, radius=3)
             self.create_image(0, 0, image=self.bar, anchor="nw")
+
+
+class Grip(tk.Frame):
+    """The edge of a column. ``pull`` gets the distance of the mouse since the start."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        look: Look,
+        side: str,
+        start: Callable[[], object],
+        pull: Callable[[int], object],
+        reset: Callable[[], object],
+    ):
+        c = look.colours
+        super().__init__(parent, background=c.side, width=look.px(6), cursor="sb_h_double_arrow")
+        self.start, self.pull = start, pull
+        self.held, self.over, self.from_x = False, False, 0
+        self.edge = tk.Frame(self, background=c.line, cursor="sb_h_double_arrow")
+        self.side = side
+        self.look = look
+        self._draw()
+        for widget in (self, self.edge):
+            widget.bind("<Enter>", lambda event: self._change(over=True))
+            widget.bind("<Leave>", lambda event: self._change(over=False))
+            widget.bind("<Button-1>", self._press)
+            widget.bind("<B1-Motion>", lambda event: self.pull(event.x_root - self.from_x))
+            widget.bind("<ButtonRelease-1>", lambda event: self._change(held=False))
+            widget.bind("<Double-Button-1>", lambda event: reset())
+
+    def _press(self, event: tk.Event) -> None:
+        self.from_x = event.x_root
+        self.start()
+        self._change(held=True)
+
+    def _change(self, **states: bool) -> None:
+        for name, value in states.items():
+            setattr(self, name, value)
+        self._draw()
+
+    def _draw(self) -> None:
+        c, on = self.look.colours, self.held or self.over
+        self.edge.configure(background=c.accent if on else c.line)
+        right = self.side == "right"
+        self.edge.place(
+            relx=int(right), anchor="ne" if right else "nw", relheight=1,
+            width=self.look.px(3) if on else 1,
+        )  # fmt: skip
 
 
 def line(parent: tk.Misc, look: Look, side: str) -> tk.Frame:
