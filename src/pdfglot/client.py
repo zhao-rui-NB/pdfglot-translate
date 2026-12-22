@@ -22,6 +22,8 @@ KEY_VARIABLE = "PDFGLOT_API_KEY"
 TRIES = 5
 TIMEOUT_TRIES = 2  # each one may already take minutes
 LONGEST_WAIT = 60.0
+PARALLEL = 4  # requests at the same time if the server does not say more
+MOST_PARALLEL = 32
 
 
 class RequestFailed(PdfglotError):
@@ -108,6 +110,23 @@ class Client:
             found = ", ".join(names[:20]) + (", …" if len(names) > 20 else "")
             raise PdfglotError(f"choose a model with --model (available: {found or 'none'})")
         return names[0]
+
+    def parallel(self, model: str) -> int:
+        """How many requests LM Studio works on at the same time. Other servers do not tell."""
+        parts = urlsplit(self.url)
+        if parts.scheme != "http":
+            return PARALLEL
+        request = urllib.request.Request(f"http://{parts.netloc}/api/v1/models")
+        try:
+            with self._opener.open(request, timeout=5) as response:
+                models = json.load(response)["models"]
+            loaded = [entry for m in models for entry in m.get("loaded_instances", [])]
+            [found] = [entry["config"]["parallel"] for entry in loaded if entry["id"] == model]
+            return min(max(int(found), 1), MOST_PARALLEL)
+        except (OSError, http.client.HTTPException, ValueError):
+            return PARALLEL
+        except (LookupError, TypeError, AttributeError):  # another kind of server
+            return PARALLEL
 
     def ask(self, model: str, prompt: str) -> str:
         messages = [{"role": "user", "content": prompt}]

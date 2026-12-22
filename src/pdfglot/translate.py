@@ -79,7 +79,7 @@ class Settings:
     model: str | None = None  # None: use the only suitable model that is loaded
     key: str | None = field(default=None, repr=False)
     ask_key: Callable[[], str] | None = None  # called once if the server wants a key
-    workers: int = 4
+    workers: int | None = None  # None: as many as LM Studio works on at once
     timeout: float = 180
     glossary: dict[str, str] = field(default_factory=dict)
     source: Language = LANGUAGES["en"]
@@ -110,6 +110,7 @@ class Translator:
         self.progress_file = progress_file
         self.client = Client(settings.url, settings.timeout, settings.key, settings.ask_key)
         self.model = self.client.find_model(settings.model)
+        self.workers = settings.workers or self.client.parallel(self.model)
 
     def ask(self, prompt: str) -> str:
         return self.client.ask(self.model, prompt)
@@ -135,11 +136,13 @@ class Translator:
         elif context and not hint:
             prompts.insert(0, style.with_context)
         names = [part for part in dict.fromkeys(fixed_parts(source)) if part.isalpha()]
-        if names:  # last try: tell the model that names such as RESTART stay as they are
+        with_names = None
+        if names:  # tell the model that names such as RESTART stay as they are
             same = "\n".join(style.term.format(name, name) for name in names)
-            with_names = f"{terms}\n{same}".strip()
-            prompts.append(style.with_terms.replace("{terms}", with_names))
-        for prompt in prompts:
+            with_names = style.with_terms.replace("{terms}", f"{terms}\n{same}".strip())
+            prompts.append(with_names)
+        while prompts:
+            prompt = prompts.pop(0)
             name = target.name if prompt is PROMPT else target.prompt_name
             question = prompt.format(
                 text=source, hint=hint, terms=terms, context=context, name=name
@@ -157,6 +160,9 @@ class Translator:
                 if all(wanted in answer for wanted in glossary.values()):
                     return answer, None
                 fallback = fallback or answer  # correct, but not all terms were used
+            elif with_names in prompts and any(not contains(answer, name) for name in names):
+                prompts.remove(with_names)  # most likely to help, so it is next
+                prompts.insert(0, with_names)
             problem = problem or reason
         return (fallback, None) if fallback else (None, problem)
 
@@ -209,7 +215,7 @@ class Translator:
             if self.client.answered:
                 break
         finished: SimpleQueue = SimpleQueue()
-        pool = ThreadPoolExecutor(max(1, self.settings.workers))
+        pool = ThreadPoolExecutor(max(1, self.workers))
         try:
             futures = [pool.submit(attempt, source) for source in left]
             for future in futures:

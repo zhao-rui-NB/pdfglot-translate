@@ -13,7 +13,7 @@ from pdfglot.client import Client, RequestFailed, check_key, is_exposed
 from pdfglot.model import PdfglotError
 from pdfglot.pipeline import translate
 from pdfglot.progress import ProgressFile, progress_path
-from pdfglot.translate import Settings
+from pdfglot.translate import Settings, Translator
 
 KEY = "sk-secret-123"
 WORDS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth")
@@ -260,3 +260,29 @@ def test_ctrl_c_keeps_what_is_done(server, make_pdf, tmp_path, monkeypatch, caps
     server.requests.clear()
     assert main(command) == 0
     assert len(server.requests) <= len(WORDS) - 4
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ({"models": [{"loaded_instances": [{"id": "fake", "config": {"parallel": 16}}]}]}, 16),
+        ({"models": [{"loaded_instances": [{"id": "other", "config": {"parallel": 16}}]}]}, 4),
+        ({"models": [{"loaded_instances": [{"id": "fake", "config": {"parallel": 999}}]}]}, 32),
+        ({"data": []}, 4),
+        ({"models": ["fake"]}, 4),
+        ([], 4),
+    ],
+)
+def test_parallel_setting_of_lm_studio(server, monkeypatch, answer, expected):
+    monkeypatch.setattr(
+        Handler, "do_GET", lambda self: self._answer(200, {}, json.dumps(answer)), raising=True
+    )
+    assert Client(server.url, 5).parallel("fake") == expected
+
+
+def test_a_lost_name_is_explained_in_the_second_request(server):
+    """The model is told right away that the name stays as it is."""
+    translator = Translator(Settings(url=server.url, workers=1))
+    text, problem = translator.translate("Issue RESTART after this command")
+    assert text is None and "RESTART" in problem
+    assert "RESTART 翻譯成 RESTART" in server.requests[1]["messages"][0]["content"]

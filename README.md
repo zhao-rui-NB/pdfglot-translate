@@ -83,7 +83,7 @@ pdfglot translate examples/demo.pdf
 | `--source`、`--target` | 原文和目標語言：`en`、`zh-TW`、`zh-CN` | `en`、`zh-TW` |
 | `--model` | 伺服器上有好幾個模型時，指定要用哪一個 | 唯一的文字模型 |
 | `--url` | 改用其他 OpenAI 相容的伺服器。文件的文字會傳到那個伺服器 | `http://127.0.0.1:1234/v1` |
-| `--workers` | 同時送出幾個請求 | 4 |
+| `--workers` | 同時送出幾個請求 | LM Studio 的並行設定，其他伺服器是 4 |
 
 ## 中斷後接著翻
 

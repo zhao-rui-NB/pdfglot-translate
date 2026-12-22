@@ -66,8 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--workers",
         type=int,
         metavar="N",
-        default=Settings.workers,
-        help="parallel requests (%(default)s)",
+        help="parallel requests (default: the setting of the loaded model in LM Studio, else 4)",
     )
     command = add(
         "inspect", run_inspect, ".inspect.pdf", "mark what would be translated, without a model"
