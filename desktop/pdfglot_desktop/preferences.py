@@ -1,0 +1,54 @@
+"""Settings that are still there the next time. The API key is never among them."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+
+from pdfglot.translate import Settings
+
+
+def data_folder() -> Path:
+    if sys.platform == "win32":
+        return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "PDFGlot"
+    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "pdfglot"
+
+
+@dataclass
+class Preferences:
+    theme: str = "system"  # system, light or dark
+    bilingual: bool = True  # exported file: original left, translation right
+    marks: bool = False
+    url: str = Settings.url
+    model: str = ""  # empty: the only one that is loaded
+    direction: str = "en>zh-TW"
+    glossary: str = ""
+    recent: list[str] = field(default_factory=list)
+    width: int = 1360  # of the window, at a scale of 100 %
+    height: int = 820
+
+    @classmethod
+    def load(cls, path: Path) -> Preferences:
+        result = cls()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return result
+        for item in fields(cls):
+            value = data.get(item.name) if isinstance(data, dict) else None
+            if type(value) is type(getattr(result, item.name)):
+                setattr(result, item.name, value)
+        return result
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        new = path.with_suffix(".new")
+        new.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(new, path)
+
+    def opened(self, path: Path) -> None:
+        name = str(path)
+        self.recent = [name, *(old for old in self.recent if old != name)][:8]

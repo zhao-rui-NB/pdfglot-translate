@@ -93,7 +93,7 @@ class Document:
         plumber_page.close()
         return result
 
-    def write_page(self, result: PageResult, target: Path, fonts: Fonts) -> None:
+    def write_page(self, result: PageResult, target: Path | BytesIO, fonts: Fonts) -> None:
         """Save one translated page as a file of its own."""
         with self._borrowed(), pikepdf.new() as single:
             page = self.pdf.pages[result.number - 1]
@@ -219,6 +219,7 @@ class _Neighbours:
         last = min(len(self.plumber.pages), number + NEIGHBOURS)
         for old in [n for n in self.cache if not first <= n <= last]:
             del self.cache[old]
+            self.plumber.pages[old - 1].close()  # gives back the memory
         found = [self._read(n) for n in range(first, last + 1)]
         texts = Counter(text for margin, _, _ in found for text in margin)
         images = Counter(box for _, _, boxes in found for box in boxes)

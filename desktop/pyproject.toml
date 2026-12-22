@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pdfglot-desktop"
+version = "0.1.0"
+description = "Window for PDFGlot: compare a PDF with its translation and correct it"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = ["pdfglot-translate", "pillow>=10", "pypdfium2>=4.30", "tkinterdnd2>=0.4"]
+
+[project.gui-scripts]
+pdfglot-desktop = "pdfglot_desktop.__main__:main"
+
+[tool.setuptools]
+packages = ["pdfglot_desktop"]

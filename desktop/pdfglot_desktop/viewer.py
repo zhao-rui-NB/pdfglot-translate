@@ -1,0 +1,354 @@
+"""The pages, original and translation side by side. Both sides always move together."""
+
+from __future__ import annotations
+
+import tkinter as tk
+from bisect import bisect_right
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from PIL import ImageTk
+
+from pdfglot.session import BlockView
+
+from .look import CHANGED, FAILED, KEPT, SELECTED, TRANSLATED, Look
+from .render import Job, Renderer
+from .widgets import ScrollBar
+
+ORIGINAL, TRANSLATION = "original", "translation"
+SIDES = {"both": (ORIGINAL, TRANSLATION), ORIGINAL: (ORIGINAL,), TRANSLATION: (TRANSLATION,)}
+ZOOMS = (0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0)
+POINT = 96 / 72  # pixels at 100 %
+WIDEST = 900  # a page that fits the window does not get wider than this
+
+
+@dataclass
+class PageData:
+    version: int = 0
+    data: bytes | None = None  # the translated page as a PDF, None: nothing translated yet
+    views: list[BlockView] = field(default_factory=list)
+
+
+@dataclass
+class Position:
+    """What is shown. It survives when the window is built again."""
+
+    mode: str = "both"
+    zoom: float | None = None  # None: as wide as the window
+    page: int = 1
+    share: float = 0.0  # how much of the page is above the window
+    selected: tuple[int, str] | None = None
+
+
+class Viewer(tk.Frame):
+    def __init__(
+        self,
+        parent: tk.Misc,
+        look: Look,
+        source: Path,
+        frames: list[tuple[float, float, float, float]],
+        pages: dict[int, PageData],
+        position: Position,
+        marks: bool,
+        renderer: Renderer,
+        on_pick: Callable[[int, str], object],
+        on_move: Callable[[], object],
+    ):
+        super().__init__(parent, background=look.colours.line)
+        self.look, self.source, self.frames, self.pages = look, source, frames, pages
+        self.position, self.marks, self.renderer = position, marks, renderer
+        self.on_pick, self.on_move = on_pick, on_move
+        self.pictures: dict[tuple, ImageTk.PhotoImage] = {}
+        self.latest: dict[tuple[str, int], tuple] = {}  # last picture of a page, until a new one
+        self.over: tuple[int, str] | None = None
+        self.tops: list[int] = []
+        self.canvases: dict[str, tk.Canvas] = {}
+        self.down = ScrollBar(self, look, self._yview)
+        self.across = ScrollBar(self, look, self._xview, across=True)
+        self.down.grid(row=0, column=2, sticky="ns")
+        self.across.grid(row=1, column=0, columnspan=2, sticky="ew")
+        self.rowconfigure(0, weight=1)
+        self._make_canvases()
+        self.bind("<Configure>", lambda event: self.after_idle(self.arrange))
+
+    def _make_canvases(self) -> None:
+        """One canvas for each side that is shown, all with the same content region."""
+        for canvas in self.canvases.values():
+            canvas.destroy()
+        self.canvases = {}
+        for column in (0, 1):
+            used = column < len(self.sides)
+            self.columnconfigure(column, weight=int(used), uniform="side" if used else "")
+        for column, side in enumerate(self.sides):
+            canvas = tk.Canvas(
+                self, background=self.look.colours.centre, highlightthickness=0, width=1, height=1,
+                xscrollincrement=1, yscrollincrement=1, takefocus=True,
+            )  # fmt: skip
+            canvas.grid(row=0, column=column, sticky="nsew", padx=(column, 0))  # a line between
+            canvas.bind("<Button-1>", lambda event, s=side: self._press(event, s))
+            canvas.bind("<Motion>", lambda event, s=side: self._set_over(self._find(event, s)))
+            canvas.bind("<Leave>", lambda event: self._set_over(None))
+            for key, share in (("Next", 0.9), ("space", 0.9), ("Prior", -0.9), ("Down", 0.1),
+                               ("Up", -0.1)):  # fmt: skip
+                canvas.bind(f"<{key}>", lambda event, s=share: self.scroll(s))
+            canvas.bind("<Home>", lambda event: self.go_to(1))
+            canvas.bind("<End>", lambda event: self.go_to(len(self.frames)))
+            self.canvases[side] = canvas
+        self.canvas = self.canvases[self.sides[0]]  # to ask where things are
+        self.canvas.configure(xscrollcommand=self._scrolled_across, yscrollcommand=self.down.set)
+
+    # ------------------------------------------------------------ geometry
+
+    @property
+    def sides(self) -> tuple[str, ...]:
+        return SIDES[self.position.mode]
+
+    def _size(self, number: int) -> tuple[int, int]:
+        x0, top, x1, bottom = self.frames[number - 1]
+        return round((x1 - x0) * self.scale), round((bottom - top) * self.scale)
+
+    def arrange(self) -> None:
+        """Work out where every page is, and stay at the same place of the document."""
+        self.update_idletasks()
+        px, width = self.look.px, self.canvas.winfo_width()
+        if width < px(50):
+            return
+        self.pad, self.label = px(16), px(26)
+        usual = Counter(round(x1 - x0) for x0, _, x1, _ in self.frames).most_common(1)[0][0]
+        if self.position.zoom:
+            self.scale = self.position.zoom * POINT * self.look.scale
+        else:
+            self.scale = max(min(width - 2 * self.pad, px(WIDEST)), px(120)) / usual
+        self.tops, y, widest = [], self.pad, 0
+        for number in range(1, len(self.frames) + 1):
+            self.tops.append(y)
+            page_width, height = self._size(number)
+            widest = max(widest, page_width)
+            y += self.label + height + self.pad
+        before = self.canvas.xview()
+        self.whole, self.height = max(widest + 2 * self.pad, width), y
+        for canvas in self.canvases.values():
+            canvas.configure(scrollregion=(0, 0, self.whole, y))
+        middle = sum(before) / 2 if before != (0.0, 1.0) else 0.5
+        self._xview("moveto", str(max(middle - width / self.whole / 2, 0)))
+        self._move_to(self.position.page, self.position.share)
+
+    def _scrolled_across(self, first: str, last: str) -> None:
+        self.across.set(first, last)
+        if float(last) - float(first) < 0.9999:
+            self.across.grid()
+        else:
+            self.across.grid_remove()
+
+    def _left(self, number: int) -> int:
+        return (self.whole - self._size(number)[0]) // 2
+
+    def _move_to(self, number: int, share: float) -> None:
+        y = self.tops[number - 1] + share * (self.label + self._size(number)[1])
+        self._yview("moveto", str((y - self.pad / 2) / self.height))
+
+    def _moved(self) -> None:
+        y = self.canvas.canvasy(0) + self.pad / 2
+        number = max(bisect_right(self.tops, y), 1)
+        whole = self.label + self._size(number)[1]
+        self.position.page = number
+        self.position.share = min(max((y - self.tops[number - 1]) / whole, 0), 1)
+        self.draw()
+        self.on_move()
+
+    def _yview(self, *where: str) -> None:
+        for canvas in self.canvases.values():
+            canvas.yview(*where)
+        self._moved()
+
+    def _xview(self, *where: str) -> None:
+        for canvas in self.canvases.values():
+            canvas.xview(*where)
+
+    def visible(self) -> list[int]:
+        """The numbers of the pages in the window, the one in the middle first."""
+        if not self.tops:
+            return []
+        top, height = self.canvas.canvasy(0), self.canvas.winfo_height()
+        first = max(bisect_right(self.tops, top), 1)
+        last = max(bisect_right(self.tops, top + height), first)
+        middle = max(bisect_right(self.tops, top + height / 2), 1)
+        return sorted(range(first, last + 1), key=lambda n: abs(n - middle))
+
+    # ------------------------------------------------------------ moving around
+
+    def on_wheel(self, steps: float) -> None:
+        self._yview("scroll", str(round(steps * self.look.px(100))), "units")
+
+    def scroll(self, share: float) -> None:
+        self._yview("scroll", str(round(share * self.canvas.winfo_height())), "units")
+
+    def go_to(self, number: int) -> None:
+        self._move_to(number, 0)
+
+    def set_mode(self, mode: str) -> None:
+        self.position.mode = mode
+        self._make_canvases()
+        self.arrange()
+
+    def zoom(self, direction: int) -> None:
+        """One step larger or smaller. 0 fits the pages to the window again."""
+        now = self.scale / POINT / self.look.scale
+        if direction > 0:
+            self.position.zoom = next((z for z in ZOOMS if z > now * 1.01), ZOOMS[-1])
+        elif direction < 0:
+            self.position.zoom = next((z for z in reversed(ZOOMS) if z < now * 0.99), ZOOMS[0])
+        else:
+            self.position.zoom = None
+        self.arrange()
+
+    @property
+    def percent(self) -> int:
+        return round(100 * self.scale / POINT / self.look.scale) if self.tops else 100
+
+    def select(self, number: int, name: str, reveal: bool = False) -> None:
+        self.position.selected = number, name
+        view = self._view(number, name)
+        if reveal and view and self.tops:
+            y = self.tops[number - 1] + self.label
+            y += round((view.box[1] - self.frames[number - 1][1]) * self.scale)
+            top, height = self.canvas.canvasy(0), self.canvas.winfo_height()
+            if not top + self.label < y < top + 0.8 * height:
+                share = (y - 0.3 * height - self.tops[number - 1]) / (
+                    self.label + self._size(number)[1]
+                )
+                self._move_to(number, share)
+        self.draw()
+
+    # ------------------------------------------------------------ blocks
+
+    def _view(self, number: int, name: str) -> BlockView | None:
+        page = self.pages.get(number)
+        return next((v for v in page.views if v.id == name), None) if page else None
+
+    def _find(self, event: tk.Event, side: str) -> tuple[int, str] | None:
+        """The smallest block at the mouse, so that a cell is found before its table."""
+        if not self.tops:
+            return None
+        x, y = self.canvas.canvasx(event.x), self.canvas.canvasy(event.y)
+        number = max(bisect_right(self.tops, y), 1)
+        page, frame = self.pages.get(number), self.frames[number - 1]
+        a = (x - self._left(number)) / self.scale + frame[0]
+        b = (y - self.tops[number - 1] - self.label) / self.scale + frame[1]
+        found = []
+        for view in page.views if page else ():
+            box = self._box(view, side)
+            if box[0] - 3 <= a <= box[2] + 3 and box[1] - 2 <= b <= box[3] + 2:
+                found.append(((box[2] - box[0]) * (box[3] - box[1]), view.id))
+        return (number, min(found)[1]) if found else None
+
+    @staticmethod
+    def _box(view: BlockView, side: str) -> tuple[float, float, float, float]:
+        return view.placed if side == TRANSLATION and view.placed else view.box
+
+    def _press(self, event: tk.Event, side: str) -> None:
+        event.widget.focus_set()
+        found = self._find(event, side)
+        if found:
+            self.on_pick(*found)
+
+    def _set_over(self, found: tuple[int, str] | None) -> None:
+        if found != self.over:
+            self.over = found
+            for canvas in self.canvases.values():
+                canvas["cursor"] = "hand2" if found else ""
+            self.draw()
+
+    # ------------------------------------------------------------ drawing
+
+    def draw(self) -> None:
+        if not self.tops:
+            return
+        for canvas in self.canvases.values():
+            canvas.delete("all")
+        jobs, visible = [], self.visible()
+        for number in visible:
+            for side in self.sides:
+                self._draw_page(number, side, jobs)
+        for number in (max(visible) + 1, min(visible) - 1):  # the next ones, to be ready
+            if 1 <= number <= len(self.frames):
+                for side in self.sides:
+                    self._picture(number, side, jobs)
+        near = range(min(visible) - 2, max(visible) + 3)
+        self.pictures = {key: p for key, p in self.pictures.items() if key[1] in near}
+        self.renderer.want(jobs)
+
+    def _picture(self, number: int, side: str, jobs: list[Job]) -> ImageTk.PhotoImage | None:
+        page = self.pages.get(number)
+        translated = side == TRANSLATION and page and page.data
+        kind, version = (TRANSLATION, page.version) if translated else (ORIGINAL, 0)
+        key = kind, number, version, round(self.scale, 4)
+        if key in self.pictures:
+            self.latest[side, number] = key
+            return self.pictures[key]
+        jobs.append(
+            Job(key, page.data if translated else self.source, 0 if translated else number - 1,
+                self.scale)
+        )  # fmt: skip
+        old = self.latest.get((side, number))
+        return self.pictures.get(old) if old and old[3] == key[3] else None
+
+    def _draw_page(self, number: int, side: str, jobs: list[Job]) -> None:
+        look, canvas = self.look, self.canvases[side]
+        left, top = self._left(number), self.tops[number - 1]
+        width, height = self._size(number)
+        title = "原文" if side == ORIGINAL else "譯文"
+        page = self.pages.get(number)
+        if side == TRANSLATION and not (page and page.data):
+            title += "，還沒翻譯"
+        canvas.create_text(left, top + self.label / 2, text=f"第 {number} 頁　{title}",
+                           font=look.text, fill=look.colours.quiet, anchor="w")  # fmt: skip
+        top += self.label
+        canvas.create_rectangle(left - 1, top - 1, left + width + 1, top + height + 1, width=0,
+                                fill=look.colours.line)  # fmt: skip
+        canvas.create_rectangle(left, top, left + width, top + height, width=0, fill="white")
+        picture = self._picture(number, side, jobs)
+        if picture:
+            canvas.create_image(left, top, image=picture, anchor="nw")
+        for view in page.views if page else ():
+            self._draw_mark(view, side, left, top)
+
+    def _draw_mark(self, view: BlockView, side: str, left: int, top: int) -> None:
+        key = view.page, view.id
+        colours = {"failed": FAILED, "changed": CHANGED, "translated": TRANSLATED}
+        if key == self.position.selected:
+            colour, width, dash = SELECTED, 2, ()
+        elif key == self.over:
+            colour, width, dash = TRANSLATED, 1, ()
+        elif view.state == "failed":
+            colour, width, dash = FAILED, 1.5, (5, 3)
+        elif self.marks and not (view.state == "kept" and view.is_part):
+            colour, width = colours.get(view.state, KEPT), 1
+            dash = (4, 3) if view.state in ("kept", "original", "waiting") else ()
+        else:
+            return
+        frame, box = self.frames[view.page - 1], self._box(view, side)
+        x0, y0 = (
+            left + (box[0] - frame[0] - 3) * self.scale,
+            top + (box[1] - frame[1] - 2) * self.scale,
+        )
+        x1, y1 = (
+            left + (box[2] - frame[0] + 3) * self.scale,
+            top + (box[3] - frame[1] + 2) * self.scale,
+        )
+        self.canvases[side].create_rectangle(
+            x0, y0, x1, y1, outline=colour, width=self.look.px(width), dash=dash
+        )
+
+    def take_pictures(self) -> None:
+        """Show what the renderer has finished."""
+        new = False
+        while not self.renderer.finished.empty():
+            key, picture = self.renderer.finished.get()
+            if picture:
+                self.pictures[key] = ImageTk.PhotoImage(picture)
+                new = True
+        if new:
+            self.draw()

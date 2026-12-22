@@ -1,0 +1,119 @@
+"""The desktop app with its second process, a small PDF and a stand-in for the model."""
+
+import os
+import sys
+import time
+from collections import Counter
+
+import pikepdf
+import pytest
+
+from conftest import PAGE, add_fonts
+
+pytest.importorskip("pdfglot_desktop", reason="the desktop app is not installed")
+app_module = pytest.importorskip("pdfglot_desktop.app")
+
+if sys.platform == "linux" and not os.environ.get("DISPLAY"):
+    pytest.skip("there is no display", allow_module_level=True)
+
+
+@pytest.fixture
+def app(tmp_path, server, monkeypatch):
+    shown = []
+    for name in ("showerror", "showwarning", "showinfo"):
+        monkeypatch.setattr(app_module.messagebox, name, lambda *text, **_: shown.append(text[1]))
+    for name in ("askyesno", "askokcancel", "askretrycancel"):
+
+        def ask(*text, name=name, **_):
+            shown.append(text[1])
+            return name != "askyesno"  # "open the exported file now?"
+
+        monkeypatch.setattr(app_module.messagebox, name, ask)
+    folder = tmp_path / "work"
+    preferences = app_module.Preferences(url=server.settings.url, theme="light")
+    folder.mkdir()
+    preferences.save(folder / "preferences.json")
+    app = app_module.App(folder=folder)
+    app.shown = shown
+    yield app
+    app.quit()
+    assert not (folder / "errors.log").exists()
+
+
+def wait(app, condition, seconds=30):
+    end = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < end, f"nothing happened, messages: {app.shown}"
+        app.root.update()
+        time.sleep(0.01)
+
+
+def open_and_translate(app, path):
+    app.open(path)
+    wait(app, lambda: app.pages)
+    app.start_or_pause()
+    wait(app, lambda: not app.running and any(v.state == "translated" for v in views(app)))
+
+
+def views(app, number=1):
+    return app.pages[number].views if number in app.pages else []
+
+
+def test_translate_edit_and_export(app, make_pdf, tmp_path, monkeypatch):
+    open_and_translate(app, make_pdf(PAGE, PAGE, prepare=add_fonts))
+    wait(app, lambda: app.finished == {1, 2})
+    assert app.work_label() == "都翻好了"
+
+    heading = next(view for view in views(app) if view.kind == "heading")
+    app.pick(1, heading.id)
+    app.editor.text.delete("1.0", "end")
+    app.editor.text.insert("1.0", "開始使用")
+
+    def texts():
+        return Counter(view.text for view in views(app))
+
+    app.stale.add(1)  # a page that arrives while somebody types must not undo it
+    wait(app, lambda: texts()["開始使用"])
+    assert [review.state for review in app.reviews] == ["changed"]
+
+    target = tmp_path / "result.pdf"
+    monkeypatch.setattr(app_module.filedialog, "asksaveasfilename", lambda **_: str(target))
+    app.ask_export()
+    wait(app, lambda: any("已經匯出" in text for text in app.shown))
+    with pikepdf.open(target) as pdf:
+        assert len(pdf.pages) == 2
+
+    app.editor._restore()
+    wait(app, lambda: not texts()["開始使用"])
+    assert app.editor._typed_text() == heading.text
+
+
+def test_everything_can_be_built_again(app, make_pdf):
+    open_and_translate(app, make_pdf(PAGE, prepare=add_fonts))
+    app.pick(1, views(app)[0].id)
+    for name in ("review", "glossary", "translation", "settings", "files"):
+        app.toggle_panel(name)
+        app.root.update()
+    for scale, theme in ((1.5, "dark"), (1.0, "light")):
+        app.scale, app.preferences.theme = scale, theme
+        app.build()
+        app.root.update()
+    assert app.position.selected == (1, views(app)[0].id)
+
+
+def test_work_survives_the_end_of_the_core(app, make_pdf):
+    open_and_translate(app, make_pdf(PAGE, prepare=add_fonts))
+    before = [view.text for view in views(app)]
+    app.process.kill()
+    wait(app, lambda: app.shown and views(app))
+    assert "意外停止" in app.shown[0]
+    assert app.finished == {1}
+    assert [view.text for view in views(app)] == before
+
+
+def test_broken_file(app, tmp_path):
+    path = tmp_path / "broken.pdf"
+    path.write_bytes(b"no PDF")
+    app.open(path)
+    wait(app, lambda: app.shown)
+    assert app.path is None

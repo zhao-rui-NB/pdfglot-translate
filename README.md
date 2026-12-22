@@ -64,6 +64,19 @@ pdfglot translate examples/demo.pdf
 
 完成後，`examples` 資料夾會多出兩個檔案：`demo.zh-TW.pdf` 是左右對照的譯文，`demo.zh-TW.report.md` 是報告，列出沒有翻成的段落。
 
+## 桌面 App（試用版）
+
+![桌面 App：左邊原文，右邊譯文，最右邊可以修改](docs/images/desktop.png)
+
+左右對照原文和譯文，點一段就能修改、重翻或保留原文。目前只在 Windows 11 測試過。安裝好指令版以後，在同一個虛擬環境裡再執行：
+
+```powershell
+pip install -e ./desktop
+pdfglot-desktop
+```
+
+更多說明在 [desktop/README.md](desktop/README.md)。
+
 ## 指令
 
 | 指令 | 用途 |

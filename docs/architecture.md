@@ -21,8 +21,23 @@ and draws new text on top. Everything else keeps its original instructions.
 | `writer.py` | Removes glyphs, draws original and Chinese text, moves links, builds bilingual pages |
 | `check.py` | Compares the result with the original |
 | `report.py` | Report in Chinese |
-| `pipeline.py` | Runs the steps; a later window app can call it too |
+| `document.py` | An open PDF: recognises pages, puts translations on them, saves the result |
+| `pipeline.py` | The commands `translate`, `inspect` and `roundtrip` |
+| `session.py` | Page by page work with changes by hand and saved work, for the desktop app |
 | `cli.py` | Command line |
+
+The desktop app is a package of its own in `desktop/`. Nothing in `src/` knows about it.
+
+| Module in `desktop/pdfglot_desktop` | Work |
+| --- | --- |
+| `app.py` | The window: connects the core, the pages and the columns |
+| `core.py` | Second process that works on the PDF; commands and events are tuples |
+| `viewer.py` | The pages, original and translation side by side |
+| `render.py` | Thread that draws pages with PDFium |
+| `sidebar.py`, `editor.py` | Columns on the left and on the right |
+| `widgets.py`, `look.py` | Own buttons, lists and fields; colours, fonts and icons |
+| `screen.py` | What only Windows knows: scale of the monitor, dark mode |
+| `messages.py`, `preferences.py` | Chinese error messages; settings that are remembered |
 
 ## Decisions
 
@@ -66,6 +81,15 @@ nothing else on the page moves.
 **Tables.** Each cell is judged by its own content, never by column titles. A cell with a
 sentence becomes a block of its own whose space is that cell. All other table text keeps its
 original instructions. If a cell border runs through text, the cells are not trusted.
+
+**Desktop app.** The PDF work runs in a second process, so the window never waits. If that
+process stops, the window starts a new one and opens the saved work again. Work is found by
+the content of the PDF, and each block by its text and place, so old work never lands on
+another block.
+
+**Monitors.** All sizes, also those of fonts, are pixels computed for the scale of the
+monitor. When the window lands on a monitor with another scale, everything in it is built
+again from the state of the app. Nothing is stretched, so nothing drifts.
 
 **Licences.** PyMuPDF is not used because of its AGPL licence. No code is copied from
 other translation tools.

@@ -37,7 +37,7 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 extend-exclude = ["output"]
-src = ["src", "tests"]
+src = ["src", "tests", "desktop"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]

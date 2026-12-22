@@ -215,3 +215,15 @@ def test_tags_in_another_order(start):
     block = session.pages[1].blocks[name]
     assert with_tags("用 make all 執行", None, block) == "用 <x1/> 執行"
     assert with_tags("remake all", None, block) == "remake all"
+
+
+def test_old_pages_are_forgotten_but_not_their_work(start, monkeypatch):
+    monkeypatch.setattr("pdfglot.session.KEPT_PAGES", 1)
+    session = start()
+    finish(session)
+    name = next(view.id for view in session.views(1) if view.state == "translated")
+    session.set_text(1, name, "3.3 自己的翻譯")
+    session.views(2)
+    assert list(session.pages) == [2]
+    assert session.view(1, name).text == "3.3 自己的翻譯"
+    assert list(session.pages) == [1]

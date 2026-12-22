@@ -63,12 +63,15 @@ def check_key(key: str | None) -> str | None:
     return key or None
 
 
+def is_local(url: str) -> bool:
+    """Whether the server runs on this computer, so that no text leaves it."""
+    host = urlsplit(url).hostname or ""
+    return host in ("localhost", "::1") or bool(re.fullmatch(r"127(?:\.\d+){3}", host))
+
+
 def is_exposed(url: str) -> bool:
     """Whether others in the network could read what is sent."""
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    local = host in ("localhost", "::1") or host.startswith("127.")
-    return parts.scheme == "http" and not local
+    return urlsplit(url).scheme == "http" and not is_local(url)
 
 
 class Client:
@@ -91,21 +94,26 @@ class Client:
         self._lock = threading.Lock()
         self._opener = urllib.request.build_opener(_NoRedirect)
 
-    def find_model(self, wanted: str | None) -> str:
-        """The only text model of the server, or the wanted one if the server can be reached."""
-        try:
-            answer = self._request("/models", patient=False)
-        except _HttpFailure:
-            if wanted:  # not every server has this list, or lets every key read it
-                return wanted
-            raise
-        if wanted:
-            return wanted
+    def models(self) -> list[str]:
+        """The text models the server offers."""
+        answer = self._request("/models", patient=False)
         try:
             names = [str(model["id"]) for model in answer["data"]]
         except (KeyError, TypeError) as error:
             raise PdfglotError("the server has no list of models, use --model") from error
-        names = [name for name in names if "embed" not in name.lower()]
+        return [name for name in names if "embed" not in name.lower()]
+
+    def find_model(self, wanted: str | None) -> str:
+        """The only text model of the server, or the wanted one if the server can be reached."""
+        try:
+            if wanted:  # only to see whether the server is there
+                self._request("/models", patient=False)
+                return wanted
+            names = self.models()
+        except _HttpFailure:
+            if wanted:  # not every server has this list, or lets every key read it
+                return wanted
+            raise
         if len(names) != 1:
             found = ", ".join(names[:20]) + (", …" if len(names) > 20 else "")
             raise PdfglotError(f"choose a model with --model (available: {found or 'none'})")

@@ -20,7 +20,7 @@ class UnsupportedPage(PdfglotError):
     """The page uses something we cannot edit safely, so it must stay unchanged."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Source:
     """Where a glyph comes from, so that exactly this glyph can be removed later.
 
@@ -50,7 +50,7 @@ class Paint:
     pattern: bool = False  # filled with a pattern, which cannot be drawn again
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class Glyph:
     text: str
     bbox: Box
@@ -81,7 +81,7 @@ class Glyph:
         return self.font_size * hypot(self.matrix[2], self.matrix[3])
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class Shape:
     """A filled or stroked path."""
 

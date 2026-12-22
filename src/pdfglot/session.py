@@ -1,7 +1,7 @@
 """Work on one PDF page by page, with changes by hand. The desktop app is built on this.
 
-All calls must come from one thread. Only ``choices`` may run in another one, because it
-does not touch the PDF.
+All calls must come from one thread. Only ``ask`` and ``choices`` may run in another one,
+because they do not touch the PDF.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator
 from contextlib import closing
 from dataclasses import asdict, dataclass, field, replace
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ from .model import Block, Box, PdfglotError
 from .translate import Settings, Translator, split_spans
 
 NOT_YET = "還沒翻譯"
+KEPT_PAGES = 30  # recognised pages in memory, each takes a few MB
 
 
 @dataclass
@@ -99,6 +101,7 @@ class Session:
         self.pages: dict[int, _Page] = {}
         self.entries: dict[int, dict[str, Entry]] = {}
         self.finished: set[int] = set()
+        self.active: dict[int, tuple[int, int]] = {}  # pages in work: blocks done, all blocks
         self.lost: dict[int, dict[str, Entry]] = {}  # work whose block is not there any more
         self._texts: dict[tuple[str, str], str] = {}
         with source.open("rb") as file:
@@ -115,10 +118,9 @@ class Session:
     def count(self) -> int:
         return self.document.count
 
-    def size(self, number: int) -> tuple[float, float]:
-        page = self.document.plumber.pages[number - 1]
-        x0, top, x1, bottom = page.cropbox
-        return float(x1 - x0), float(bottom - top)
+    def frames(self) -> list[Box]:
+        """The visible part of each page, in the coordinates of the blocks."""
+        return [tuple(map(float, page.cropbox)) for page in self.document.plumber.pages]
 
     def close(self) -> None:
         self.document.close()
@@ -166,8 +168,10 @@ class Session:
     # ------------------------------------------------------------ pages and blocks
 
     def page(self, number: int) -> _Page:
-        """Recognise a page, once, and find the saved work of its blocks."""
+        """Recognise a page and find the saved work of its blocks."""
         if number in self.pages:
+            self.pages[number] = self.pages.pop(number)  # now the newest
+            self._make_room()
             return self.pages[number]
         with clear_errors():
             result = self.document.recognise(number, self.settings.source, with_parts=True)
@@ -190,12 +194,20 @@ class Session:
         for name, entry in saved.items():
             if entry.changed:  # never put old work on another block
                 self.lost.setdefault(number, {})[name] = entry
-        self.entries[number], self.pages[number] = entries, page
+        self.entries[number] = entries
+        self.pages[number] = page
+        self._make_room()
         return page
+
+    def _make_room(self) -> None:
+        """Forget the oldest recognised pages. Their entries stay."""
+        *old, _ = self.pages
+        for number in [n for n in old if n not in self.active][: 1 - KEPT_PAGES or None]:
+            del self.pages[number]
 
     def _wanted(self, number: int, name: str) -> bool:
         """Whether the block should have a translation."""
-        page, entry = self.pages[number], self.entries[number].get(name)
+        page, entry = self.page(number), self.entries[number].get(name)
         block = page.blocks[name]
         if entry is None or entry.original or not block.can_translate:
             return False
@@ -208,14 +220,14 @@ class Session:
     def view(self, number: int, name: str) -> BlockView:
         page = self.page(number)
         block, entry = page.blocks[name], self.entries[number].get(name)
-        state, reason, text = "kept", str(block.keep or ""), ""
+        state, reason = "kept", str(block.keep or "")
+        text = plain(entry.own or entry.text or "", block) if entry else ""
         if page.result.skipped:
             reason = page.result.skipped
         if entry and entry.original:
             state, reason = "original", "你選擇保留原文"
         elif entry and self._wanted(number, name):
             reason = entry.problem or ""
-            text = plain(entry.shown or "", block)
             if entry.shown is None:
                 state = "failed" if entry.problem else "waiting"
             else:
@@ -261,8 +273,14 @@ class Session:
         self.paused = False
         translator = Translator(self.settings, self.fonts.has)
         waiting: dict[tuple[str, str], list[tuple[int, str]]] = {}
-        open_blocks: dict[int, int] = {}
         ready: list[int] = []
+        self.active = {}
+
+        def done(number: int) -> None:
+            count, total = self.active[number]
+            self.active[number] = count + 1, total
+            if count + 1 == total:
+                ready.append(number)
 
         def sources() -> Iterator[tuple[str, str]]:
             for number in numbers:
@@ -270,27 +288,28 @@ class Session:
                     return
                 page = self.page(number)
                 needed = [name for name in page.blocks if self._needs_model(number, name)]
-                open_blocks[number] = len(needed)
+                self.active[number] = 0, len(needed)
+                if not needed:
+                    ready.append(number)
                 for name in needed:
                     if self.paused:
                         return
                     block = page.blocks[name]
                     source = block.source, block.context
                     if source in self._texts:
-                        self._accept(number, name, self._texts[source], None)
-                        open_blocks[number] -= 1
+                        self.accept(number, name, self._texts[source], None)
+                        done(number)
                         continue
                     same = waiting.setdefault(source, [])
                     same.append((number, name))
                     if len(same) == 1:
                         yield source
-                if not open_blocks[number]:
-                    ready.append(number)
 
         def finish() -> Iterator[int]:
             while ready:
                 number = ready.pop(0)
                 self.finished.add(number)
+                del self.active[number]
                 yield number
 
         with closing(translator.answers(sources())) as answers:
@@ -299,14 +318,13 @@ class Session:
                     if answer.text is not None:
                         self._texts[answer.source] = answer.text
                     for number, name in waiting.pop(answer.source, []):
-                        self._accept(number, name, answer.text, answer.problem, answer.answered)
-                        open_blocks[number] -= 1
-                        if not open_blocks[number]:
-                            ready.append(number)
+                        self.accept(number, name, answer.text, answer.problem, answer.answered)
+                        done(number)
                 yield from finish()
                 if answer is None:
                     yield None
         yield from finish()
+        self.active = {}
 
     def _needs_model(self, number: int, name: str) -> bool:
         entry = self.entries[number].get(name)
@@ -314,9 +332,10 @@ class Session:
             return False
         return entry.problem is None or entry.unanswered
 
-    def _accept(
+    def accept(
         self, number: int, name: str, text: str | None, problem: str | None, answered: bool = True
     ) -> None:
+        """Take over an answer of the model."""
         entry = self.entries[number][name]
         entry.text, entry.problem, entry.unanswered = text, problem, not answered
         if text is not None:
@@ -326,7 +345,7 @@ class Session:
 
     def _misfit(self, number: int, name: str, text: str) -> str | None:
         """Why a text cannot be put on the page, or None."""
-        block = replace(self.pages[number].blocks[name], problem=None)
+        block = replace(self.page(number).blocks[name], problem=None)
         block.translation = split_spans(text, block)
         fit(block, self.fonts)
         return block.problem
@@ -391,9 +410,13 @@ class Session:
         entry.own, entry.original, entry.use = None, False, False
 
     def question(self, number: int, name: str) -> tuple[str, str]:
-        """The text and context for ``choices``."""
+        """The text and context for ``ask`` and ``choices``, which may run in another thread."""
         _, block = self._entry(number, name)
         return block.source, block.context
+
+    def ask(self, question: tuple[str, str]) -> tuple[str | None, str | None]:
+        """One translation, or None and the reason. Pass both to ``accept``."""
+        return Translator(self.settings, self.fonts.has).translate(*question)
 
     def choices(self, question: tuple[str, str]) -> list[str]:
         """Ask the model in several ways. Pass one of the answers to ``choose``."""
@@ -445,7 +468,7 @@ class Session:
             chosen.append(block)
         return replace(page.result, blocks=chosen, placed=[])
 
-    def write_page(self, number: int, target: Path) -> None:
+    def write_page(self, number: int, target: Path | BytesIO) -> None:
         """Save one page as it looks now, to show it."""
         result = self._prepare(number)
         self.fonts.reset()
