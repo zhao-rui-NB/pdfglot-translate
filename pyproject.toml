@@ -33,6 +33,8 @@ pdfglot = ["fonts/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Shows where a test hangs, shortly before tests/guard.py ends it after 90 seconds
+faulthandler_timeout = 75
 
 [tool.ruff]
 line-length = 100

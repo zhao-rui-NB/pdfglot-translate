@@ -213,8 +213,8 @@ def runs_on(last: Line, line: Line) -> bool:
     return bool(open_end or (line.text[0].islower() and word[-1] not in ".:;!?"))
 
 
-def is_new_line(last: Line, line: Line, longest: float, limit: float) -> bool:
-    """Whether the author started a new line although the first word had space before."""
+def end_with_next_word(last: Line, line: Line) -> float:
+    """Where the last line would end if the first word of this one were still on it."""
     ink = ink_of(line)
     end = ink[0].bbox[2]
     for text, glyph in line.pieces:
@@ -224,7 +224,12 @@ def is_new_line(last: Line, line: Line, longest: float, limit: float) -> bool:
             end = glyph.bbox[2]
             if is_han(text):  # Chinese can break after any letter
                 break
-    needed = last.box[2] + end - ink[0].bbox[0] + 0.5 * line.size
+    return last.box[2] + end - ink[0].bbox[0] + 0.5 * line.size
+
+
+def is_new_line(last: Line, line: Line, longest: float, limit: float) -> bool:
+    """Whether the author started a new line although the first word had space before."""
+    needed = end_with_next_word(last, line)
     if needed + 2 * line.size < longest:
         return True
     # The space may end before the cell does, so look at the text as well

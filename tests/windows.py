@@ -32,6 +32,7 @@ def open_app(monkeypatch, folder, limit=LIMIT, **preferences):
     module.Preferences(**preferences).save(folder / "preferences.json")
     app = module.App(folder=folder)
     app.root.title(TITLE)
+    app.root.lower()  # behind the windows of the person who works here
     app.shown = shown
     return app
 

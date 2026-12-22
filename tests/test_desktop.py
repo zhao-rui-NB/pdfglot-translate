@@ -4,6 +4,7 @@ import os
 import sys
 import time
 from collections import Counter
+from types import SimpleNamespace
 
 import pikepdf
 import pytest
@@ -367,3 +368,19 @@ def test_a_tip_goes_away_without_a_message(app, make_pdf, monkeypatch):
     wait(app, lambda: bar.tip.window)
     mouse[1] += 500  # gone, and Windows did not tell
     wait(app, lambda: not bar.tip.window, seconds=0.5)
+
+
+def test_the_window_is_tried_again(app, monkeypatch):
+    tried = []
+
+    class Root:
+        def __init__(self):
+            tried.append(self)
+            if len(tried) < 3:
+                raise app_module.tk.TclError("couldn't read file")
+
+        def drop_target_register(self, kind): ...
+        def dnd_bind(self, event, command): ...
+
+    monkeypatch.setattr(app_module, "TkinterDnD", SimpleNamespace(Tk=Root))
+    assert app._make_root() is tried[2]

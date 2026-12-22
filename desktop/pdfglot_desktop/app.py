@@ -98,15 +98,16 @@ class App:
         self.root.after(3000, self._watch_theme)
 
     def _make_root(self) -> tk.Tk:
-        if TkinterDnD:
+        """Tk sometimes cannot read one of its own files on Windows. The next time it can."""
+        for _ in range(3 if TkinterDnD else 0):
             try:
                 root = TkinterDnD.Tk()
                 root.drop_target_register(DND_FILES)
                 root.dnd_bind("<<Drop>>", self._dropped)
                 return root
             except (tk.TclError, RuntimeError):
-                pass
-        return tk.Tk()
+                sleep(0.2)
+        return tk.Tk()  # files cannot be dropped, but everything else works
 
     def run(self) -> None:
         self.check_server()

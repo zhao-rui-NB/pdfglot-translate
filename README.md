@@ -149,7 +149,15 @@ pytest
 ruff check .
 ```
 
-程式架構在 [docs/architecture.md](docs/architecture.md)。請不要把原廠 PDF 加進專案，測試會自己產生小型 PDF。
+程式架構在 [docs/architecture.md](docs/architecture.md)。請不要把原廠 PDF 加進專案，測試會自己產生 PDF。
+
+需要長文件來測速度或試排版時，可以用程式產生，頁數自己決定：
+
+```
+python examples/make_samples.py 300 long.pdf
+```
+
+它會輪流使用 7 種排版：封面和目錄、文章、兩欄論文、暫存器表格、程式碼、方塊圖和電氣特性表、橫向表格。每頁的句子和數字都不同，內容全是虛構的，可以自由分享。這些頁面只用 PDF 內建的字型，比真實文件單純，所以發布前仍要用真實的 PDF 抽查。
 
 ## 授權
 

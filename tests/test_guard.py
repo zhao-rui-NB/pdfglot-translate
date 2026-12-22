@@ -13,6 +13,8 @@ from guard import wait_until_gone
 pytest.importorskip("pdfglot_desktop", reason="the desktop app is not installed")
 if sys.platform != "win32":
     pytest.skip("the app is made for Windows", allow_module_level=True)
+if not os.environ.get("CI"):  # GitHub sets it
+    pytest.skip("opens windows that freeze on purpose, set CI=1 to run it", allow_module_level=True)
 
 START = """
 import time
@@ -36,7 +38,12 @@ FAILURES = {
         "    app.root.after(1, lambda: 1 / 0)\n"
         "    for _ in range(20): app.root.update(); time.sleep(0.01)"
     ),
-    "frozen": "def test_one(app): app.root.update(); time.sleep(600)",
+    "frozen": (
+        "def test_one(app):\n"
+        "    app.root.title('PDFGlot 測試，故意卡住，會自己關閉')\n"
+        "    app.root.update()\n"
+        "    time.sleep(600)"
+    ),
     "frozen core": (
         "def test_one(app):\n"
         "    app.root.update()\n"

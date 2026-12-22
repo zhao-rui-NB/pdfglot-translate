@@ -19,6 +19,7 @@ from .lines import (
     all_bold,
     content_start,
     drawn_bullets,
+    end_with_next_word,
     ink_of,
     is_new_line,
     is_symbol,
@@ -538,8 +539,12 @@ class _Page:
             if not around:
                 same = [c for c in columns if c[0] < right and c[2] > left]
                 right = max([right, *(c[2] for c in same)])
+                # A word that went to the next line shows that the column ends before it
+                right = min([right, *(end_with_next_word(*two) for two in pairwise(block.lines))])
             beside = [b for b in inner if b[1] < bottom and b[3] > top and b[0] >= block.box[2]]
-            right = max(block.box[2], min([right, *(b[0] - 4 for b in beside)]))
+            # Other text needs a clear gap, or two columns read like one
+            ends = [b[0] - (4 if b in solid else max(4, block.size)) for b in beside]
+            right = max(block.box[2], min([right, *ends]))
             limits = [b[3] for b in around]
             limits += [b[1] for b in inner if b[1] >= bottom - 1 and b[0] < right and b[2] > left]
             floor = min([(1 - MARGIN) * content.height, *limits]) - 0.3 * block.size
