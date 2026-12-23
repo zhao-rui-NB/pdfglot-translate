@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pypdfium2 as pdfium
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 from .model import INVISIBLE_DIFFERENCE, Box, Glyph, PageCheck
 
@@ -94,6 +94,7 @@ def _changed_outside(
     boxes: list[Box],
     corner: tuple[float, float],
 ) -> bool:
+    before: Image.Image | None = None
     for scale in (SCALE, SECOND_SCALE):
         images = [render(document, index, scale) for document in (old, new)]
         for image in images:
@@ -104,4 +105,16 @@ def _changed_outside(
                 draw.rectangle([v * scale for v in area], fill="white")
         if compare_images(*images)[1] <= INVISIBLE_DIFFERENCE:
             return False
+        # One letter can jump by a pixel at one zoom, and another one at the other zoom
+        found = _visible(*images)
+        if before and not ImageChops.multiply(found.resize(before.size), before).getbbox():
+            return False
+        before = found
     return True
+
+
+def _visible(before: Image.Image, after: Image.Image) -> Image.Image:
+    """White where the pictures differ, and a little around it."""
+    red, green, blue = ImageChops.difference(before, after).split()
+    worst = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    return worst.point(lambda v: 255 * (v > INVISIBLE_DIFFERENCE)).filter(ImageFilter.MaxFilter(7))

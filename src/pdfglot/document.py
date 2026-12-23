@@ -291,7 +291,7 @@ def put_translation(pdf: pikepdf.Pdf, page: pikepdf.Page, result: PageResult, fo
             placed = fit(block, fonts)
             if placed:
                 result.placed.append((block, placed))
-    glyphs = [g for block, _ in result.placed for g in block.glyphs]
+    glyphs = [g for block, placed in result.placed for g in (*block.glyphs, *placed.removed)]
     boxes = {
         shape for block, _ in result.placed for span in block.spans.values() for shape in span.boxes
     }

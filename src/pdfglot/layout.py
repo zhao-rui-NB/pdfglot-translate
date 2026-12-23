@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 from .font import Fonts
-from .model import Block, Box, Glyph, Paint, Shape, Span
+from .model import Block, Box, Glyph, Leader, Paint, Shape, Span
 
 SIZES = (1.0, 0.95, 0.9, 0.85)
 NO_START = set("，。、；：？！）」』】》〉…‧·%,.;:?!)]}”’")
@@ -15,6 +15,7 @@ HAN = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]")
 # Keep "Figure 3" and "3.3 V" on one line
 GLUE = re.compile(r"(?<=[A-Za-z]) (?=\d)|(?<=\d) (?=[A-Za-zΩµμ°%]{1,3}(?![A-Za-z]))")
 BREAK_AFTER = "/-_=?&."
+LABEL = re.compile(r"\S+? ?\d[\d.-]*[.:：]?\s*|\S+ [A-Z][\d.-]*[.:：]\s*")  # "表 3."
 
 
 @dataclass
@@ -50,6 +51,7 @@ class Placed:
     texts: list[TextItem] = field(default_factory=list)
     glyphs: list[GlyphItem] = field(default_factory=list)
     links: list[tuple[Span, Box]] = field(default_factory=list)
+    removed: list[Glyph] = field(default_factory=list)  # besides the text itself
     box: Box = (0, 0, 0, 0)
     scale: float = 1
 
@@ -68,6 +70,8 @@ class _Unit:
 
 def place(block: Block, fonts: Fonts) -> Placed | None:
     """Lay out the translation of a block. Returns None if it does not fit."""
+    if block.leader:
+        return _place_title(block, block.leader, fonts)
     left, baseline, right, bottom = block.space
     # Prefer the original height, then the free space below, then smaller letters
     for scale in SIZES:
@@ -81,6 +85,56 @@ def place(block: Block, fonts: Fonts) -> Placed | None:
         if len(lines) <= len(block.lines) or last + 0.2 * size <= bottom:
             return _set(block, lines, left, baseline, pitch, size, scale)
     return None
+
+
+def _place_title(block: Block, leader: Leader, fonts: Fonts) -> Placed | None:
+    """A title in a table of contents ends in the line with the page number."""
+    left, baseline, stop, _ = block.space
+    for scale in SIZES:
+        size = block.size * scale
+        units = _units(block, fonts, size, scale)
+        if leader.tab:
+            _move_to_tab(units, leader.tab - left)
+        lines = _wrap(_tokens(units), stop - left, block.indent, 0.02 * size)
+        if lines and len(lines) <= len(block.lines):
+            break
+    else:
+        return None
+    first = baseline - block.pitch * (len(lines) - 1)
+    placed = _set(block, lines, left, first, block.pitch, size, scale)
+    if leader.dots:
+        gap = leader.dots[0].bbox[0] - block.lines[-1].box[2]
+        gap = min(max(gap, 0.15 * size), size)
+        begin = left - (block.indent if len(lines) > 1 else 0)
+        _join_dots(placed, leader, begin + _width(lines[-1]) + gap)
+    if len(lines) < len(block.lines) and leader.number:  # goes with its title
+        down = first - block.lines[0].baseline
+        placed.removed += leader.number
+        for glyph in leader.number:
+            x, y = glyph.origin
+            placed.glyphs.append(GlyphItem(glyph, x, y + down, 1))
+        placed.box = (leader.number[0].bbox[0], *placed.box[1:])
+    return placed
+
+
+def _move_to_tab(units: list[_Unit], tab: float) -> None:
+    """Let the text after a label such as "Table 3." start at the same place in all lines."""
+    label = LABEL.match("".join(unit.char for unit in units))
+    if label and label.end() < len(units):
+        units[label.end()].before += max(0, tab - _width(units[: label.end()]))
+
+
+def _join_dots(placed: Placed, leader: Leader, start: float) -> None:
+    """Let the row of dots begin at ``start``. The ones that can stay are not touched."""
+    placed.removed += [dot for dot in leader.dots if dot.bbox[0] < start]
+    first, step = leader.dots[0], leader.step
+    count = int((first.bbox[0] - start) / step) if step > 0 else 0
+    for number in range(count, 0, -1):
+        x, y = first.origin
+        placed.glyphs.append(GlyphItem(first, x - number * step, y, 1))
+    x0, top, x1, bottom = placed.box
+    x1 = max([x1, *(dot.bbox[2] for dot in (first, *placed.removed))])
+    placed.box = (x0, top, x1, max(bottom, first.bbox[3]))
 
 
 def _units(block: Block, fonts: Fonts, size: float, scale: float) -> list[_Unit]:
@@ -231,7 +285,7 @@ def _set(
                     GlyphItem(unit.glyph, x - shift * scale, y - unit.glyph.rise * scale, scale)
                 )
                 run = None
-            elif run and owner is unit.span:
+            elif run and owner is unit.span and not unit.before:
                 run.text += unit.char
             else:
                 bold = unit.span.bold

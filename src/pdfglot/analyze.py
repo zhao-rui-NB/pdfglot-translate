@@ -12,6 +12,7 @@ from collections import Counter
 from itertools import groupby, pairwise
 from typing import Any
 
+from .contents import LEADERS, find_entries
 from .geometry import centre_in, clusters, touches, union
 from .languages import HAN, LANGUAGES, Language, has_han, is_han
 from .lines import (
@@ -44,12 +45,12 @@ from .markup import (
     ordinary_words,
     without_tags,
 )
-from .model import Around, Block, Box, Glyph, Keep, Line, PageContent, Shape
+from .model import Around, Block, Box, Glyph, Keep, Line, Link, PageContent, Shape
 
-LEADERS = re.compile(r"(?:\. ?){5,}")
 MATH_FONT = re.compile(r"math|cmmi|cmsy|cmex|symbolmt", re.I)
 WORD = re.compile(rf"[A-Za-z]{{2,}}|[{HAN}]")
 SHORT = 3  # words; a heading such as "Run" cannot be translated without context
+NEAR = 3  # titles before and after a short one, which show what it is about
 MARGIN = 0.09  # share of the page height where running headers and footers sit
 NEAR_MARGIN = 0.15  # some sit further inside, but so do many headings
 
@@ -176,6 +177,7 @@ class _Page:
         self.blocks: list[Block] = []
         self.chips: list[Shape] = []
         self.areas: list[Box] = []  # coloured boxes that contain whole lines
+        self.entries = find_entries(self.lines)
 
     def take(self, kind: str, keep: str, region: Box, lines: list[Line]) -> None:
         self.lines = [line for line in self.lines if line not in lines]
@@ -384,7 +386,10 @@ class _Page:
     def find_margins(self, around: Around) -> None:
         height = self.content.height
         found = []
+        entries = [line for entry in self.entries for line in entry.used]
         for line in self.lines:
+            if line in entries:
+                continue  # a list of chapters can begin close to the edge of the page
             if in_margin(line.box, height):
                 row = [x for x in self.lines if abs(x.baseline - line.baseline) < 1]
                 numbered = any(x.text.strip().isdigit() for x in row)
@@ -412,8 +417,21 @@ class _Page:
         return any(text in other and abs(middle - y) < 3 for other, y in around.running)
 
     def find_contents(self) -> None:
+        """Translate the titles in a table of contents, and keep the dots and page numbers."""
+        for entry in self.entries:
+            if not all(line in self.lines for line in entry.used):
+                continue  # in a table or drawing
+            self.lines = [line for line in self.lines if line not in entry.used]
+            self.blocks.append(Block("contents", entry.rest, [], Keep.CONTENTS))
+            # The link leads from the whole row to the page, so it stays as it is
+            block = self._text_block(entry.title, self.pitch(entry.title), links=[])
+            block.kind, block.leader = "contents", entry.leader
+            if len(entry.title) > 1:
+                block.indent = entry.title[0].box[0] - entry.title[1].box[0]
+                block.box = union([block.box, *(g.bbox for g in entry.leader.number)])
+            self.blocks.append(block)
         for line in list(self.lines):
-            if LEADERS.search(line.text):
+            if LEADERS.search(line.text):  # the title is not clear
                 self.take("contents", Keep.CONTENTS, line.box, [line])
 
     # ------------------------------------------------------------ running text
@@ -524,7 +542,9 @@ class _Page:
             return False
         return not {chr(ord(marker) - 1), chr(ord(marker) + 1)} & starts
 
-    def _text_block(self, lines: list[Line], ratio: float) -> Block:
+    def _text_block(
+        self, lines: list[Line], ratio: float, links: list[Link] | None = None
+    ) -> Block:
         text = " ".join(line.text for line in lines)
         body = [g for line in lines for g in ink_of(line)]
         bold = all(all_bold(line) for line in lines)
@@ -555,7 +575,8 @@ class _Page:
         if not pieces:
             block.keep = Keep.MARKER
             return block
-        make_markup(block, pieces, self.chips, self.underlines, self.content.links)
+        links = self.content.links if links is None else links
+        make_markup(block, pieces, self.chips, self.underlines, links)
         # Hyphens at the end of a line are not in the text, but have to go as well
         used = set(block.glyphs)
         ends = [ink_of(line)[-1] for line in lines[:-1]]
@@ -610,7 +631,13 @@ class _Page:
         columns = [union(text)]
         columns += [b.box for b in self.blocks if b.kind == "table" or len(b.lines) >= 3]
         for block in self.blocks:
-            if block.keep or block.cell or block.kind == "item" or len(block.lines) > 4:
+            if (
+                block.keep
+                or block.cell
+                or block.leader
+                or block.kind == "item"
+                or len(block.lines) > 4
+            ):
                 continue
             boxes, size = [line.box for line in block.lines], block.size
             same = sum(abs(box[0] - boxes[0][0]) < 1 for box in text)
@@ -639,6 +666,9 @@ class _Page:
                 continue
             first = next(g for g in block.glyphs if g.text.strip())
             left, top, right, bottom = first.bbox[0], *block.box[1:]
+            if block.leader:
+                block.space = (left, block.lines[-1].baseline, block.leader.stop, bottom)
+                continue
             if block.cell:
                 around = [block.cell]
                 others = [
@@ -684,6 +714,10 @@ class _Page:
             block.space = (left, block.lines[0].baseline, right, max(bottom, floor))
 
 
+def plain_source(block: Block) -> str:
+    return re.sub(r"<[^>]*>", "", block.source)
+
+
 def in_margin(box: Box, height: float, share: float = MARGIN) -> bool:
     return box[3] < share * height or box[1] > (1 - share) * height
 
@@ -724,7 +758,15 @@ def analyze(
         page.blocks.append(Block("turned", union(g.bbox for g in turned), [], Keep.TURNED))
     blocks = sorted(page.blocks, key=lambda b: (b.box[1], b.box[0]))
     texts = [b for b in blocks if not b.keep]
-    for block, following in pairwise(texts):
-        if len(block.source.split()) <= SHORT and not source.han:
-            block.context = re.sub(r"<[^>]*>", "", following.source)
+    for number, (block, following) in enumerate(pairwise(texts), 1):
+        if len(block.source.split()) <= SHORT and not source.han and not block.leader:
+            block.context = plain_source(following)
+            if following.leader:
+                block.context = "; ".join(plain_source(b) for b in texts[number : number + NEAR])
+    titles = [b for b in blocks if b.leader and b.source]
+    for number, block in enumerate(titles):
+        if not block.keep and len(block.source.split()) <= SHORT and not source.han:
+            near = titles[max(number - NEAR, 0) : number + NEAR + 1]
+            names = dict.fromkeys(plain_source(b) for b in near if b.source != block.source)
+            block.context = "Table of contents: " + "; ".join(names)
     return blocks

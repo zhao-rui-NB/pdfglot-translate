@@ -151,6 +151,17 @@ class Around:
     images: set[Box]
 
 
+@dataclass(eq=False)
+class Leader:
+    """What stands around a title in a table of contents and stays."""
+
+    dots: list[Glyph]  # between the title and the page number, empty if there is only a gap
+    stop: float  # the title has to end before this place
+    number: list[Glyph] = field(default_factory=list)  # of the chapter, before the title
+    step: float = 0  # from one dot to the next
+    tab: float | None = None  # where the text after a label such as "Table 3." starts
+
+
 class Keep(StrEnum):
     """Why a block stays as it is, as shown in the report."""
 
@@ -160,7 +171,7 @@ class Keep(StrEnum):
     FIGURE = "圖片或圖中文字"
     MARGIN = "頁首或頁尾"
     NOTICE = "商標或版權標示"
-    CONTENTS = "目錄"
+    CONTENTS = "目錄裡不用翻譯的部分"
     FORMULA = "公式"
     MARKER = "只有編號或符號"
     CODE = "只有編號、代號或符號"
@@ -190,6 +201,7 @@ class Block:
     cell: Box | None = None  # the table cell the text belongs to
     centred: bool = False  # in its cell, or in its column if it has no cell
     indent: float = 0  # of the first line
+    leader: Leader | None = None  # only for a title in a table of contents
     # Where the translation may go: left, first baseline, right, bottom
     space: Box = (0, 0, 0, 0)
     # Result: text and the span it belongs to
