@@ -92,9 +92,18 @@ def main():
         click(box.winfo_rootx() + 40, box.winfo_rooty() + 15)
         shot("again", 1)
         print("after a click on the box", box.popup, flush=True)
+        click(box.winfo_rootx() + 40, box.winfo_rooty() + 15)
+        print("after a second click on the box", box.popup, flush=True)
+        click(box.winfo_rootx() + 40, box.winfo_rooty() + 15)
+        print("opened", box.popup, flush=True)
         click(700, 500)
         shot("elsewhere", 1)
         print("after a click elsewhere", box.popup, flush=True)
+        box._open()
+        app.root.update()
+        subprocess.run(["open", "-a", "Finder"])
+        shot("other_app", 2)
+        print("after a change to the Finder", box.popup, flush=True)
         if box.popup:
             box._close()
     app.preferences.theme = "dark"

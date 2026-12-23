@@ -347,17 +347,23 @@ class Choice(Button):
         screen.round_corners(popup)
         popup.bind("<Escape>", lambda event: self._close())
         if screen.MAC:  # a window without a border never gets the focus there
-            popup.bind("<Button-1>", self._press_anywhere)
-            popup.grab_set()
+            popup.after_idle(self._watch_window, popup)  # not for the click that opened it
         else:
             popup.focus_force()
             popup.bind("<FocusOut>", lambda event: self.after(120, self._close))
 
-    def _press_anywhere(self, event: tk.Event) -> None:
-        popup = self.popup
-        x, y = event.x_root - popup.winfo_rootx(), event.y_root - popup.winfo_rooty()
-        if not (0 <= x < popup.winfo_width() and 0 <= y < popup.winfo_height()):
-            self._close()
+    def _watch_window(self, popup: tk.Toplevel) -> None:
+        """Close the list with a click elsewhere in the window, or with a change to another app."""
+        window = self.winfo_toplevel()
+        events = "<Button-1>", "<Deactivate>"
+        names = [window.bind(event, lambda e: self._close(), add="+") for event in events]
+
+        def forget(event: tk.Event) -> None:
+            if event.widget is popup:  # it hears of the parts of the list too
+                for watched, name in zip(events, names, strict=True):
+                    window.unbind(watched, name)
+
+        popup.bind("<Destroy>", forget)
 
     def _choose(self, value: str) -> None:
         self._close()
