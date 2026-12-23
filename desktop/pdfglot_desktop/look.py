@@ -11,6 +11,8 @@ from tkinter import font
 
 from PIL import Image, ImageColor, ImageDraw, ImageTk
 
+from .screen import FAMILIES
+
 
 @dataclass(frozen=True)
 class Colours:
@@ -48,7 +50,6 @@ DARK = Colours(
 # Marks on the pages, which are white in both themes
 SELECTED, FAILED, KEPT, CHANGED, TRANSLATED = "#c26a08", "#b45309", "#616975", "#7434b8", "#1766c2"
 FOCUS, BADGE = "#e08a1e", "#a34a08"
-FAMILY = "Microsoft JhengHei UI"
 ICON = Path(__file__).with_name("pdfglot.ico")
 RADIUS = 6  # of all controls
 KEPT_PICTURES = 500
@@ -178,6 +179,8 @@ class Look:
     def __init__(self, root: tk.Misc, dark: bool, monitor: float, zoom: float = 1):
         self.root, self.dark, self.monitor, self.scale = root, dark, monitor, monitor * zoom
         self.colours = DARK if dark else LIGHT
+        known = set(font.families(root))
+        self.family = next((name for name in FAMILIES if name in known), "TkDefaultFont")
         self.text = self._font(14)
         self.bold = self._font(14, "bold")
         self.small = self._font(12)
@@ -186,7 +189,7 @@ class Look:
         self._pictures: dict[tuple, ImageTk.PhotoImage] = {}
 
     def _font(self, size: int, weight: str = "normal") -> font.Font:
-        return font.Font(self.root, family=FAMILY, size=-self.px(size), weight=weight)
+        return font.Font(self.root, family=self.family, size=-self.px(size), weight=weight)
 
     def px(self, size: float) -> int:
         """A size of the design in real pixels of this monitor."""

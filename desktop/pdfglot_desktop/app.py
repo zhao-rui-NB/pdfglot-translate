@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import sys
 import tkinter as tk
 from collections.abc import Iterator
 from math import log
@@ -86,18 +84,20 @@ class App:
             self.root.destroy()
             raise
         self.root.bind("<Configure>", self._configured)
-        self.root.bind_all("<MouseWheel>", self._wheel)
-        self.root.bind_all("<Control-MouseWheel>", self._zoom_wheel)
-        self.root.bind_all("<Shift-MouseWheel>", self._side_wheel)
+        screen.watch_wheel(self.root, self._wheel, self._zoom_wheel, self._side_wheel)
         for key, action in {
             "o": self.ask_file, "e": self.ask_export, "plus": lambda: self.zoom_all(1),
             "equal": lambda: self.zoom_all(1), "minus": lambda: self.zoom_all(-1),
-            "w": lambda: self.close(self.tab), "Tab": lambda: self._next_tab(1),
-            "Shift-Tab": lambda: self._next_tab(-1), "0": lambda: self.zoom_all(0),
+            "w": lambda: self.close(self.tab), "0": lambda: self.zoom_all(0),
             "KP_Add": lambda: self.zoom_all(1),
             "KP_Subtract": lambda: self.zoom_all(-1),
         }.items():  # fmt: skip
-            self.root.bind(f"<Control-{key}>", lambda event, a=action: (a(), "break")[1])
+            self.root.bind(f"<{screen.KEY}-{key}>", lambda event, a=action: (a(), "break")[1])
+        for key, step in (("Tab", 1), ("Shift-Tab", -1)):  # also on a Mac
+            self.root.bind(f"<Control-{key}>", lambda e, s=step: (self._next_tab(s), "break")[1])
+        if screen.MAC:
+            self.root.createcommand("tk::mac::Quit", self.quit)
+            self.root.createcommand("tk::mac::OpenDocument", self._open_all)
         self.root.after(POLL, self._poll)
         self.root.after(3000, self._watch_theme)
 
@@ -106,7 +106,7 @@ class App:
         before = tk._default_root
         for _ in range(3 if TkinterDnD else 0):
             try:
-                root = TkinterDnD.Tk()
+                root = TkinterDnD.Tk(className="PDFGlot")
                 root.drop_target_register(DND_FILES)
                 root.dnd_bind("<<Drop>>", self._dropped)
                 self.can_drop = True
@@ -115,7 +115,7 @@ class App:
                 if tk._default_root is not before:  # half made, it would keep the app running
                     tk._default_root.destroy()
                 sleep(0.2)
-        return tk.Tk()  # files cannot be dropped, but everything else works
+        return tk.Tk(className="PDFGlot")  # files cannot be dropped, but everything else works
 
     def run(self) -> None:
         self.server.check()
@@ -196,6 +196,11 @@ class App:
         names = filedialog.askopenfilenames(
             parent=self.root, title="開啟 PDF", filetypes=[("PDF 文件", "*.pdf")]
         )
+        for name in names:
+            self.open(Path(name))
+
+    def _open_all(self, *names: str) -> None:
+        """Files that were opened with the app in the Finder."""
         for name in names:
             self.open(Path(name))
 
@@ -462,11 +467,8 @@ class App:
         if damaged:
             pages = "、".join(map(str, damaged))
             text += f"\n第 {pages} 頁在譯文以外的地方也有變動，請檢查。"
-        if sys.platform == "win32":
-            if messagebox.askyesno("PDFGlot", text + "\n\n要現在打開它嗎？"):
-                os.startfile(target)
-        else:
-            messagebox.showinfo("PDFGlot", text)
+        if messagebox.askyesno("PDFGlot", text + "\n\n要現在打開它嗎？"):
+            screen.show(target)
 
     # ------------------------------------------------------------ settings
 
@@ -849,23 +851,23 @@ class App:
             widget = widget.master
         return widget
 
-    def _wheel(self, event: tk.Event) -> None:
+    def _wheel(self, event: tk.Event, steps: float) -> None:
         """Turn what is under the mouse, whatever has the focus."""
         widget = self._under(event, "on_wheel")
         if widget:
-            widget.on_wheel(-event.delta / 120)
+            widget.on_wheel(-steps)
 
-    def _side_wheel(self, event: tk.Event) -> None:
+    def _side_wheel(self, event: tk.Event, steps: float) -> None:
         widget = self._under(event, "on_side_wheel")
         if widget:
-            widget.on_side_wheel(-event.delta / 120)
+            widget.on_side_wheel(-steps)
 
-    def _zoom_wheel(self, event: tk.Event) -> None:
+    def _zoom_wheel(self, event: tk.Event, steps: float) -> None:
         """Make the pages larger or smaller around the mouse."""
         if self._under(event, "on_side_wheel"):
             canvas = self.root.winfo_containing(event.x_root, event.y_root)
             at = event.x_root - canvas.winfo_rootx(), event.y_root - canvas.winfo_rooty()
-            self.zoom(1 if event.delta > 0 else -1, at)
+            self.zoom(1 if steps > 0 else -1, at)
 
     def _callback_failed(self, *error: object) -> None:
         import traceback

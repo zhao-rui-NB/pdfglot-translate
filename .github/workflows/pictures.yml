@@ -1,0 +1,33 @@
+# Only while the other systems are being tried: puts logs and pictures on a branch.
+name: pictures
+on:
+  push:
+    branches: [platforms]
+permissions:
+  contents: write
+jobs:
+  look:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tk xvfb imagemagick fonts-noto-cjk
+      - run: pip install -e .[dev] -e ./desktop
+      - run: |
+          mkdir out
+          run=""; [ "$RUNNER_OS" = Linux ] && run="xvfb-run -a -s '-screen 0 1500x1000x24'"
+          eval $run python tests/look.py out > out/look.txt 2>&1 || true
+          eval $run pytest -x -v > out/pytest.txt 2>&1 || true
+      - if: always()
+        run: |
+          cd out && git init -q && git checkout -q -b "ci-output-$RUNNER_OS" && git add -A
+          git -c user.name=ci -c user.email=ci@example.invalid commit -qm output
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" HEAD

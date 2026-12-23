@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pdfglot-desktop"
-version = "0.3.0"
+version = "0.4.0"
 description = "Window for PDFGlot: compare a PDF with its translation and correct it"
 requires-python = ">=3.11"
 license = "MIT"

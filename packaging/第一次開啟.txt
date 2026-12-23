@@ -1,0 +1,16 @@
+把 PDFGlot 拖到 Applications（應用程式）資料夾。
+
+PDFGlot 沒有向 Apple 付費登記，所以第一次打開時 macOS 會擋下來。這是預期中的情況：
+
+1. 打開 PDFGlot，看到警告後按「完成」。
+2. 打開「系統設定」的「隱私權與安全性」，往下找到 PDFGlot，按「強制打開」。
+3. 再確認一次。之後就能直接打開。
+
+
+Drag PDFGlot to the Applications folder.
+
+PDFGlot is not registered with Apple, which costs money, so macOS stops it the first time:
+
+1. Open PDFGlot and close the warning with "Done".
+2. Open System Settings, Privacy & Security. Scroll down to PDFGlot and click "Open Anyway".
+3. Confirm it. From then on the app opens directly.

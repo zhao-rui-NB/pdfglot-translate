@@ -12,6 +12,7 @@ from pdfglot.languages import TESTED
 from pdfglot.model import PdfglotError
 from pdfglot.translate import load_glossary
 
+from . import screen
 from .look import BADGE, FOCUS, Look
 from .messages import in_chinese
 from .widgets import (
@@ -287,7 +288,8 @@ class SettingsPanel(Panel):
         ):
             button = Button(row, look, text, lambda s=step: app.zoom_all(s))
             button.grid(row=0, column=column, sticky="ew", padx=px(4) if column == 1 else 0)
-        hint = "也可以按 Ctrl 和 +、−，按 Ctrl 和 0 回到 100%。頁面用 Ctrl 和滾輪放大。"
+        key = screen.KEY_NAME
+        hint = f"也可以按 {key} 和 +、−，按 {key} 和 0 回到 100%。頁面用 {key} 和滾輪放大。"
         self._add(Paragraph(self, look, hint, c.quiet), 6)
         self._add(Paragraph(self, look, "匯出格式"), 16)
         formats = [("both", "左右對照"), ("translated", "只有譯文")]

@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import tkinter as tk
-import webbrowser
 from typing import TYPE_CHECKING
 
 from pdfglot.client import is_local
 from pdfglot.translate import Settings
 
-from . import lmstudio
+from . import lmstudio, screen
 from .core import SAMPLE
 from .lmstudio import RECOMMENDED
 from .widgets import Button, Choice, Field, Progress, Rounded, ScrollArea, Segments
@@ -150,7 +149,7 @@ class Guide(tk.Frame):
         text = "免費的程式，用來在自己的電腦上執行模型。文件內容不會傳到網路上。"
         step = self._step("1. 安裝 LM Studio", "已經有了" if installed else text, installed)
         if not installed:
-            self._button(step, "到官方網站下載", lambda: webbrowser.open(lmstudio.WEBSITE), True)
+            self._button(step, "到官方網站下載", lambda: screen.show(lmstudio.WEBSITE), True)
             hint = "裝好以後先打開一次，這裡會自己發現。"
             self._text(step, hint, c.quiet).pack(fill="x", pady=(self.look.px(8), 0))
 

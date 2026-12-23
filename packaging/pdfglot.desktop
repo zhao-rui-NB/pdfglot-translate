@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=PDFGlot
+Comment=Translate PDF datasheets and keep their layout
+Comment[zh_TW]=翻譯 PDF datasheet，保留原本的排版
+Exec=PDFGlot %f
+Icon=pdfglot
+Categories=Office;
+MimeType=application/pdf;
+StartupWMClass=PDFGlot

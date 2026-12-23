@@ -15,6 +15,8 @@ from pdfglot.client import Client
 from pdfglot.model import PdfglotError
 from pdfglot.translate import Settings
 
+from . import screen
+
 WEBSITE = "https://lmstudio.ai/download"
 PAUSE = 1.0  # seconds between two looks at a download
 
@@ -64,7 +66,8 @@ def _window() -> Path | None:
         except (OSError, IndexError):
             return None
         return path if path.is_file() else None
-    return None
+    path = Path("/Applications/LM Studio.app")
+    return path if sys.platform == "darwin" and path.is_dir() else None
 
 
 def is_installed() -> bool:
@@ -74,14 +77,18 @@ def is_installed() -> bool:
 def start() -> None:
     """Start the server, or at least LM Studio. Only the server can tell whether it worked."""
     command, window = _command(), _window()
-    line = [command, "server", "start"] if command else [window]
     hidden = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     quiet = subprocess.DEVNULL
-    if command or window:
-        try:
-            subprocess.Popen(line, stdin=quiet, stdout=quiet, stderr=quiet, creationflags=hidden)
-        except OSError:
-            pass  # the guide says how to do it by hand
+    try:
+        if command:
+            subprocess.Popen(
+                [command, "server", "start"], creationflags=hidden, env=screen.outside(),
+                stdin=quiet, stdout=quiet, stderr=quiet,
+            )  # fmt: skip
+        elif window:
+            screen.show(window)
+    except OSError:
+        pass  # the guide says how to do it by hand
 
 
 def local_url() -> str:
