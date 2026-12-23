@@ -334,7 +334,7 @@ class Choice(Button):
             return
         look, c = self.look, self.look.colours
         self.popup = popup = tk.Toplevel(self, background=c.field)
-        popup.overrideredirect(True)
+        screen.make_borderless(popup)
         rows = RowList(popup, look, self._choose, background=c.field)
         rows.show([Row(value, text) for value, text in self.choices], self.current)
         rows.pack(fill="both", expand=True, pady=look.px(4))
@@ -345,9 +345,19 @@ class Choice(Button):
         popup.geometry(f"{width}x{height}+{x}+{y}")
         popup.update_idletasks()
         screen.round_corners(popup)
-        popup.focus_force()
-        popup.bind("<FocusOut>", lambda event: self.after(120, self._close))
         popup.bind("<Escape>", lambda event: self._close())
+        if screen.MAC:  # a window without a border never gets the focus there
+            popup.bind("<Button-1>", self._press_anywhere)
+            popup.grab_set()
+        else:
+            popup.focus_force()
+            popup.bind("<FocusOut>", lambda event: self.after(120, self._close))
+
+    def _press_anywhere(self, event: tk.Event) -> None:
+        popup = self.popup
+        x, y = event.x_root - popup.winfo_rootx(), event.y_root - popup.winfo_rooty()
+        if not (0 <= x < popup.winfo_width() and 0 <= y < popup.winfo_height()):
+            self._close()
 
     def _choose(self, value: str) -> None:
         self._close()
@@ -474,7 +484,7 @@ class Tip:
         self.timer = None
         c, px, widget = self.look.colours, self.look.px, self.widget
         self.window = tk.Toplevel(widget)
-        self.window.overrideredirect(True)
+        screen.make_borderless(self.window)
         tk.Label(
             self.window, text=self.text, font=self.look.text, background=c.field,
             foreground=c.text, padx=px(8), pady=px(4), highlightthickness=1,

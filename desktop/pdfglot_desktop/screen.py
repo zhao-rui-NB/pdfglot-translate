@@ -32,6 +32,14 @@ def watch_wheel(root: tk.Misc, plain: Callable, zoom: Callable, side: Callable) 
             )
 
 
+def make_borderless(window: tk.Toplevel) -> None:
+    """For lists and hints. Call it before the window is shown."""
+    if MAC:
+        window.tk.call("::tk::unsupported::MacWindowStyle", "style", window, "help", "noActivates")
+    else:
+        window.overrideredirect(True)
+
+
 def outside() -> dict[str, str]:
     """The environment for other programs. A packed app has its own libraries in it."""
     variables = dict(os.environ)

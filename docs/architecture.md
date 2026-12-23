@@ -41,7 +41,7 @@ The desktop app is a package of its own in `desktop/`. Nothing in `src/` knows a
 | `render.py` | Thread that draws pages with PDFium |
 | `sidebar.py`, `editor.py` | Columns on the left and on the right |
 | `widgets.py`, `look.py` | Own buttons, lists and fields; colours, fonts and icons |
-| `screen.py` | What only Windows knows: scale of the monitor, dark mode |
+| `screen.py` | What differs between Windows, macOS and Linux: scale, fonts, shortcuts, dark mode |
 | `messages.py`, `preferences.py` | Chinese error messages; settings that are remembered |
 
 ## Decisions
@@ -114,6 +114,10 @@ travel between processes as their number in the file.
 and the size a person chose for the interface. When the window lands on a monitor with another
 scale, everything in it is built again from the state of the app. Nothing is stretched, so
 nothing drifts.
+
+**Packages.** The workflow `package` makes an installer and a portable version for Windows, a disk
+image for each kind of Mac and an AppImage for Linux. Each one is started as people get it,
+translates 28 pages and exports them. A missing licence of a packed part stops the build.
 
 **Licences.** PyMuPDF is not used because of its AGPL licence. No code is copied from
 other translation tools.

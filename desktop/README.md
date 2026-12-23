@@ -2,6 +2,26 @@
 
 用 Python 內建的 Tkinter 做的視窗。PDF 的處理和指令版用同一套程式。
 
+## 下載
+
+| 系統 | 檔案 | 說明 |
+| --- | --- | --- |
+| Windows 10、11 | `…-windows-setup.exe` | 安裝版，只裝給目前的使用者，不需要系統管理員 |
+| Windows 10、11 | `…-windows-portable.zip` | 免安裝版，解壓縮後打開 `PDFGlot.exe` |
+| macOS 15 以上，Apple 晶片（M1 以後） | `…-mac-apple.dmg` | 拖到「應用程式」 |
+| macOS 15 以上，Intel | `…-mac-intel.dmg` | 拖到「應用程式」 |
+| Linux（x64，Ubuntu 22.04 或更新的系統） | `…-linux-x64.AppImage` | 一個檔案，不用安裝 |
+
+只要下載其中一個。正式版會放在 [Releases](https://github.com/zhao-rui-NB/pdfglot-translate/releases)。還沒有正式版以前，試用版在 [Actions](https://github.com/zhao-rui-NB/pdfglot-translate/actions/workflows/package.yml) 每次執行的頁面最下方，要先登入 GitHub。
+
+程式沒有付費的數位簽章，所以第一次打開時系統會提醒：
+
+- **Windows：** 按「其他資訊」，再按「仍要執行」。
+- **macOS：** 看到警告後按「完成」，再到「系統設定」的「隱私權與安全性」，往下找到 PDFGlot，按「強制打開」。
+- **Linux：** 先允許執行：在檔案的「內容」裡打開執行權限，或用 `chmod +x PDFGlot-*.AppImage`。
+
+也可以從原始碼執行，做法在[首頁](../README.md#桌面-app試用版)。
+
 ## 怎麼用
 
 1. 執行 `pdfglot-desktop`。第一次打開時，照畫面上的步驟準備模型，做法在下一節。
@@ -41,7 +61,7 @@
 
 ## 存檔
 
-每次修改都會自動存到 `%LOCALAPPDATA%\PDFGlot`。下次開同一份 PDF 會接著做，就算檔名改了也可以。這個資料夾裡有文件的原文和譯文，不需要時可以刪除。API 金鑰不會存檔。
+每次修改都會自動存到 `%LOCALAPPDATA%\PDFGlot`。在 macOS 是 `~/Library/Application Support/PDFGlot`，在 Linux 是 `~/.local/share/pdfglot`。下次開同一份 PDF 會接著做，就算檔名改了也可以。這個資料夾裡有文件的原文和譯文，不需要時可以刪除。API 金鑰不會存檔。
 
 ## 目前的限制
 
