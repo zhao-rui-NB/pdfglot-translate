@@ -24,8 +24,12 @@ NOT_A_NAME = re.compile(
 )
 UNREADABLE = re.compile(r"\(cid:\d+\)|[\ufffd\x00-\x08\x0e-\x1f]")
 # How a command is written, such as "git clone <address>"
+PROGRAM = re.compile(  # lines of an algorithm that have only the words of its language
+    r"(?:\d+:\s*)?(?:end (?:if|for|while|loop|procedure|function|switch|case)"
+    r"|(?:procedure|function) [\w-]+ ?\([^)]*\))"
+)
 PLACEHOLDER = re.compile(r"<[a-z][\w ]{0,30}>")
-FUNCTIONS = r"(?:abs|min|max|log|ln|exp|sin|cos|tan|sqrt|mod|div|round|floor|ceil|int)"
+FUNCTIONS = r"(?:abs|arg|min|max|log|ln|exp|sin|cos|tan|sqrt|mod|div|round|floor|ceil|int)"
 QUANTITY = r"(?!Pin\b|Tin\b)[VIPRCTLQft](?:in|out|on|off|max|min|typ|ref|bat|set|sat|th|load)"
 COPYRIGHT = re.compile(r"\W*(?:©|\(c\)|copyright\b.*?(?:©|\(c\)|\b(?:19|20)\d\d\b))", re.I)
 
@@ -113,7 +117,10 @@ def fixed_parts(pieces: list[tuple[str, Glyph | None]]) -> dict[int, int]:
             ranges.append((start - len(before), end + len(after)))
         elif part.strip() and not can_draw(part):
             start = owner.index(index)
-            ranges.append((start, start + len(part)))
+            end = start + len(part)
+            while end < len(text) and text[end].strip() and is_lowered(pieces[owner[end]][1]):
+                end += 1  # its index
+            ranges.append((start, end))
     for word in re.finditer(r"\S+", text):
         spots = range(*word.span())
         raised = [i for i in spots if (g := pieces[owner[i]][1]) and is_raised(g)]
@@ -126,6 +133,10 @@ def fixed_parts(pieces: list[tuple[str, Glyph | None]]) -> dict[int, int]:
         if not note and not re.fullmatch(r"[A-Za-z]?[a-z]{3,}", before) and not has_han(before):
             first -= len(before)
             last += len(re.match(r"(?:[\w-]*\w)?", text[last : word.end()])[0])
+            for left, right in ("()", "[]", "{}"):
+                part = text[first:last]
+                if part.count(left) > part.count(right) and text[last : last + 1] == right:
+                    last += 1  # as in GF(2⁸)
         ranges.append((first, last))
     found: dict[int, int] = {}
     for number, (start, end) in enumerate(ranges):
@@ -141,6 +152,7 @@ def lowered_names(pieces: list[tuple[str, Glyph | None]]) -> dict[str, list[list
     """
     found: dict[str, list[list[Glyph]]] = {}
     text, glyphs = "", []
+    before: tuple[str, list[Glyph]] = "", []  # a name that ends where this one starts
     for part, glyph in [*pieces, (" ", None)]:
         if glyph is None or glyph.stack or is_raised(glyph):  # a stack stays in one piece anyway
             inside = False
@@ -155,12 +167,20 @@ def lowered_names(pieces: list[tuple[str, Glyph | None]]) -> dict[str, list[list
             continue
         first = glyphs[0] if glyphs else None
         if any(is_lowered(g) or g.size < 0.8 * first.size for g in glyphs):
+            if before[0]:  # a product of two
+                found[before[0]].remove(before[1])
+                text, glyphs = before[0] + text, before[1] + glyphs
             found.setdefault(text, []).append(glyphs)
+            before = text, glyphs
+        else:
+            before = "", []
         text, glyphs = "", []
         if glyph and re.fullmatch(r"\w", part) and not (glyph.stack or is_raised(glyph)):
             if not is_lowered(glyph):
                 text, glyphs = part, [glyph]
-    return found
+                continue
+        before = "", []
+    return {name: places for name, places in found.items() if places}
 
 
 def _is_small_capital(glyph: Glyph, text: str, first: Glyph) -> bool:
@@ -176,18 +196,24 @@ def find_names(names: Iterable[str], text: str) -> list[re.Match]:
 
 def is_formula(text: str) -> bool:
     """Whether it only calculates or compares: names, numbers and operators, but no words."""
+    if re.search("[∑∏∫]", text) and len(re.findall(r"[A-Za-z]{3,}", text)) < 3:
+        return True
+    if re.fullmatch(r"\w+(?: ?[·⋅] ?\w+)+", text):
+        return True  # only names multiplied with each other
     if not re.search(r"[=≤≥≈<>]", text) or re.search(r"[A-Z]{4,} [A-Z]{4,}", text):
         return False
     rest = re.sub(rf"\b(?:{FUNCTIONS}|{QUANTITY})\b|\w*[\d_]\w*", " ", text)
     # Names that touch an operator, and the words between a formula and its condition
     rest = re.sub(r"\w+(?=[(*∗+])|(?<=[*∗+])\w+|^where\b|\b(?:for|if|and)\b", " ", rest)
     words = re.findall(r"[a-z]{3,}|[A-Z][a-z]{3,}", " ".join(re.findall(r"[A-Za-z]+", rest)))
-    calculates = re.search(r"[*∗×/+−≤≥≈]|\d ?- ?\d|\) ?- ?|- ?\(|= ?\w+\(", text)
+    calculates = re.search(r"[*∗×/+−≤≥≈]|\d ?- ?\d|\) ?- ?|- ?\(|= ?\w+\(|\barg m", text)
     return bool(calculates) and len(words) <= (1 if re.match(r"[A-Z][a-z]+ =", text) else 0)
 
 
 def is_syntax(text: str) -> bool:
     """Whether it shows how to write a command, with names in the place of its values."""
+    if PROGRAM.fullmatch(text):
+        return True
     rest = PLACEHOLDER.sub(" ", text)
     short = len(re.findall(r"[A-Za-z]{2,}", rest)) <= 4
     return rest != text and short and not SENTENCE.search(rest) and not re.search(r"[:.] ", rest)
@@ -203,6 +229,8 @@ def make_markup(
     """Turn styled text into plain text with short tags that a model can keep."""
 
     fixed = fixed_parts(pieces)
+    names = lowered_names(pieces)
+    first_letters = {id(g): name[0] for places in names.values() for name in places for g in name}
     drawn = [
         [b for b in underlines if glyph and not glyph.stack and text.strip() and is_under(b, glyph)]
         for text, glyph in pieces
@@ -224,6 +252,7 @@ def make_markup(
                 False,
                 fixed[index],
             )  # in one piece, whatever its styles
+        glyph = first_letters.get(id(glyph), glyph)  # an index has the look of its name
         chip = next((c for c in chips if centre_in(glyph.bbox, c.bbox)), None)
         link = next((x for x in links if centre_in(glyph.bbox, x.bbox)), None)
         colour = str(glyph.paint.fill)
@@ -288,14 +317,17 @@ def make_markup(
     if block.base is None:
         block.base = next(iter(block.spans.values()), first)
     block.source = "".join(out).strip()
-    for name, places in lowered_names(pieces).items():
+    plain = without_tags(block.source)
+    written = Counter(match[0] for match in find_names(names, plain)) if names else {}
+    for name, places in names.items():
         # If it also stands there without a subscript, nobody knows which one is meant
-        if len(find_names([name], block.source)) == len(places):
+        if written[name] == len(places):
             block.names[name] = [Span(p, name, True, p[0].bold, p[0].paint) for p in places]
 
 
 def without_tags(source: str) -> str:
-    return re.sub(r"<[^>]*>", " ", source)
+    """Also without values such as <label>, but with all that stands in "a < b and c > d"."""
+    return re.sub(r"<(?! )[^<>]*>", " ", source)
 
 
 def ordinary_words(block: Block) -> list[str]:

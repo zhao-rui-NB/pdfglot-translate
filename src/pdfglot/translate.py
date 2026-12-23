@@ -66,6 +66,8 @@ SIMPLIFIED = _ChinesePrompts(
     "注意不需要翻译上文，也不要额外解释：\n{text}",
     "{} 翻译成 {}",
 )
+SENTENCE_END = re.compile(r"(?:(?<=[.!?])|(?<=[.!?]</b\d>))\s+(?=(?:<b\d+>)?(?:[A-Z]|<x\d+/>))")
+ABBREVIATION = re.compile(r"\b(?:al|cf|[Ee]qs?|[Ff]igs?|[Nn]os?|[Ss]ec|vs|e\.g|i\.e|[A-Z])\.$")
 MOST_FAILURES = 5  # in a row; after that the server is taken to be down
 TAG_HINT = " Keep tags such as <b1></b1> and <x1/> unchanged."
 
@@ -217,6 +219,8 @@ class Translator:
             return source, None  # a name or a formula, there is nothing to translate
         if fallback is None and lost:
             fallback = self._with_hidden(source, lost)
+        if fallback is None:
+            fallback = self._by_sentence(source)
         return (fallback, None) if fallback else (None, problem)
 
     def _with_hidden(self, source: str, parts: set[str]) -> str | None:
@@ -231,6 +235,18 @@ class Translator:
                 if not self._problem(prompt, source, answer):
                     return answer
         return None
+
+    def _by_sentence(self, source: str) -> str | None:
+        """Translate the sentences one by one. A model can lose track in a long text."""
+        parts = split_sentences(source)
+        found = []
+        for part in parts if len(parts) > 1 else []:
+            answer, _ = self.translate(part)
+            if answer is None:
+                return None
+            found.append(answer)
+        text = "".join(a if has_han(a[-1:]) or a[-1:] in "。！？：；" else a + " " for a in found)
+        return text.strip() or None
 
     def translate_blocks(
         self, blocks: list[Block], progress: Callable[[int, int], None] = lambda done, total: None
@@ -356,6 +372,18 @@ class Translator:
 
 def plain_answer(answer: str) -> str:
     return TAG.sub(" ", answer).replace("I/O", "IO")
+
+
+def split_sentences(source: str) -> list[str]:
+    """The sentences of a text. A pair of tags is never cut in two."""
+    parts, start = [], 0
+    for end in SENTENCE_END.finditer(source):
+        part = source[start : end.start()]
+        closed = len(re.findall(r"<b\d+>", part)) == part.count("</b")
+        if closed and len(TAG.sub("", part)) > 20 and not ABBREVIATION.search(part):
+            parts.append(part)
+            start = end.end()
+    return [*parts, source[start:]]
 
 
 def term_pattern(term: str) -> str:

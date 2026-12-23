@@ -6,17 +6,20 @@ import re
 import statistics
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from functools import partial
 from itertools import pairwise, takewhile
+from unicodedata import normalize
 
 from .geometry import centre_in, union
 from .model import Box, Glyph, Line, Shape
+from .tex import EXTENSION, ROOT
+from .tex import SYMBOLS as TEX_SYMBOLS
 
 PRIVATE = r"\uf000-\uf0ff"  # signs of fonts such as Wingdings, which have no meaning as text
 NO_MEANING = "\uf0ff"
-BULLETS = rf"\-•◦▪‣●⚫⬤○■–∙·①-⑳❶-❿◆◇★✧{PRIVATE}"
+BULLETS = rf"\-•◦▪‣●⚫⬤○■–—∙·①-⑳❶-❿◆◇★✧{PRIVATE}"
 MARKER = re.compile(
     rf"(\(?(?:\d{{1,2}}|[a-zA-Z]|[ivx]{{1,4}})[.)]|\[(?:\d{{1,2}}|[a-zA-Z])\]|\(cid:\d+\)|[{BULLETS}])(?=\s|$)|\*{{1,3}}(?=[^\s*])"
 )
@@ -27,12 +30,13 @@ SENTENCE = re.compile(
     r"should|does|not|of|to|in|on|at|by|for|from|with|and|or|if|when|while|then|than|as)\b",
     re.I,
 )
-LOOKALIKES = str.maketrans("ʼ˚∼⋅⁄◼◾", "’°~·/■▪", "\ufe0e\ufe0f") | {
+LOOKALIKES = str.maketrans("ʼ˚∼⋅⁄◼◾\u2206\u2126", "’°~·/■▪ΔΩ", "\ufe0e\ufe0f") | {
     0xF020: " ",
     0xF0A0: " ",
 }
 # Fonts that hold only signs, although their letters may be called "a" or "@". Not Symbol itself,
 # which has figures of its own.
+MATH_LETTER = re.compile("[\u210e\U0001d400-\U0001d7ff]")  # slanted or bold ones of their own
 SIGNS = re.compile(r"dingbat|webding|wingding|(?<!SegoeUI)(?<=[a-z])symbol", re.I)
 # The Symbol font of PostScript, as programs write it when they do not know the meaning
 SYMBOLS = {
@@ -43,20 +47,7 @@ SYMBOLS = {
         0xB3: "≥", 0xB4: "×", 0xB7: "•", 0xB9: "≠", 0xBB: "≈", 0xD7: "·",
     }.items()
 }  # fmt: skip
-# Large signs of TeX, whose fonts seldom tell what they mean
-LARGE_SIGNS = {
-    bytes([code]): sign
-    for sign, codes in {
-        "(": (0x00, 0x10, 0x12, 0x20), ")": (0x01, 0x11, 0x13, 0x21), "[": (0x02, 0x14, 0x22, 0x68),
-        "]": (0x03, 0x15, 0x23, 0x69), "{": (0x08, 0x1A, 0x28, 0x6E), "}": (0x09, 0x1B, 0x29, 0x6F),
-        "∑": (0x50, 0x58), "∏": (0x51, 0x59), "∫": (0x52, 0x5A),
-    }.items()
-    for code in codes
-}  # fmt: skip
-ROOT = "√"
 BRACKET = re.compile(r"[()\[\]{}\ue000-\uf8ff]")  # large ones may be private signs
-EXTENSION = re.compile(r"cmex|lmex|mtex", re.I)  # fonts of TeX with large brackets, sums and so on
-HANGING = re.compile(rf"{EXTENSION.pattern}|cmsy|lmsy|mtsy", re.I)
 SUBSCRIPT = 8  # such as "standby"
 SUPERSCRIPT = 6  # letters, as in (1)(2)
 NOTES = re.compile(
@@ -64,6 +55,11 @@ NOTES = re.compile(
 )  # more of them, (Note 1), or 1, 2, 3, 4
 ADDRESS = re.compile(r"(?:https?://|www\.)\S+|\S+@\S+\.\w+")
 LABEL = re.compile(r"[A-Z]\w*(?: \w+){0,2}: ")  # as in "Sensor 2: 0 to 3 V"
+ASSIGNMENT = re.compile(r"\S{1,20} ?(?:←|:=)")
+REMARK = re.compile(  # but not the end of a sentence, as "tip."
+    r"(?:Note|Remark|Caution|Warning|Important|Tip|NOTE|CAUTION|WARNING)s?(?: \d+)?[:.] ?(?=\S)"
+)
+CASE = re.compile(r"(?:if|for) \S+ ?[=<>≤≥≠\u0338]")
 BESIDE_BORDER = 0.6  # width of a gap with a border in it, in letter sizes
 GUTTER = 0.8  # smallest gap between text columns, as a multiple of the font size
 
@@ -73,12 +69,10 @@ def readable(glyph: Glyph) -> str:
     text = glyph.text
     if "symbol" in glyph.font_name.lower():
         text = text.translate(SYMBOLS)
+    if MATH_LETTER.fullmatch(text):
+        text = normalize("NFKC", text)
     if SIGNS.search(glyph.font_name) and re.fullmatch(r"[\w@]", text, re.ASCII):
         text = NO_MEANING
-    if text == "0" and "CMSY" in glyph.font_name:
-        text = "′"
-    if EXTENSION.search(glyph.font_name) and re.fullmatch(r"\W|\(cid:\d+\)", text):
-        text = LARGE_SIGNS.get(glyph.code, text)
     return text.translate(LOOKALIKES) or text
 
 
@@ -140,7 +134,10 @@ def make_line(glyphs: list[Glyph]) -> Line:
         if last and pieces[-1][0] != " ":
             gap = glyph.bbox[0] - last.bbox[2]
             limit = 0.4 if glyph.mono and last.mono else 0.17
-            if gap > limit * min(glyph.size, last.size):
+            size = min(glyph.size, last.size)
+            if is_lowered(glyph) and not is_lowered(last) and last.text.isalpha():
+                limit, size = 0.25, last.size  # some programs set an index a little apart
+            if gap > limit * size:
                 pieces.append((" ", None))
         pieces.append((readable(glyph), glyph))
         last = glyph
@@ -173,8 +170,10 @@ def make_lines(glyphs: list[Glyph], borders: Sequence[Box] = ()) -> list[Line]:
             if shift <= 0.12 * max(size, glyph.size) or (small and glyph.text.strip()):
                 new = replace(glyph, rise=y - glyph.origin[1]) if small else glyph
                 lowered = small and glyph.origin[1] - y > 0.12 * size
-                if lowered and not _has_room(glyph, row, size):
-                    continue  # it stands above a letter of the next line, or in another column
+                if lowered and (
+                    not _has_room(glyph, row, size) or _is_exponent(glyph, glyphs, row)
+                ):
+                    continue  # it belongs to a letter of the next line, or to another column
                 if not found or follows(glyph.bbox[0], row, size):  # not one of another column
                     found = number, new
         if found:
@@ -225,24 +224,33 @@ def _is_wide(left: Glyph, right: Glyph) -> bool:
     return right.bbox[0] - left.bbox[2] > letters * max(left.size, right.size)
 
 
+def hangs(glyph: Glyph) -> bool:
+    """Whether it is a large sign of TeX, with its origin at the top."""
+    if glyph.text in "ˆ˜":
+        return False
+    root = glyph.text == ROOT and TEX_SYMBOLS.search(glyph.font_name)
+    return bool(root or EXTENSION.search(glyph.font_name))
+
+
 def add_hanging(rows: list[tuple[float, float, list[Glyph]]]) -> None:
     """The large signs of TeX hang down from their origin instead of standing on the line."""
     for _, _, row in list(rows):
-        for glyph in [g for g in row if HANGING.search(g.font_name)]:
-            if not (EXTENSION.search(glyph.font_name) or glyph.text == ROOT):
-                continue
-            x0, _, x1, _ = glyph.bbox
+        for glyph in sorted((g for g in row if hangs(g)), key=lambda g: g.bbox[0]):
+            x0, _, x1, bottom = glyph.bbox
+            usual = (
+                0.5 * (bottom - glyph.origin[1]) / glyph.size + 0.25
+            )  # in the middle of the line
             hosts = []
             for base, size, line in rows:
                 drop = (base - glyph.origin[1]) / glyph.size
-                ink = [g for g in line if g.text.strip() and not HANGING.search(g.font_name)]
+                ink = [g for g in line if g.text.strip() and (g.rise or not hangs(g))]
                 beside = any(
                     max(x0 - g.bbox[2], g.bbox[0] - x1) < 0.5 * size
                     for g in ink
-                    if g.size > 0.85 * size
+                    if g.size > 0.85 * size or g.rise
                 )
-                if 0.3 < drop < 1.2 and size > 0.85 * glyph.size and beside:
-                    hosts.append((abs(drop - 0.75), base, line))
+                if abs(drop - usual) < 0.4 and size > 0.85 * glyph.size and beside:
+                    hosts.append((abs(drop - usual), base, line))
             if hosts:
                 _, base, line = min(hosts, key=lambda host: host[0])
                 row.remove(glyph)
@@ -308,6 +316,18 @@ def _has_room(glyph: Glyph, row: list[Glyph], size: float) -> bool:
     return near and not any(
         box[0] < middle < box[2] or x0 - 0.1 * glyph.size < box[0] < middle for box in ink
     )
+
+
+def _is_exponent(glyph: Glyph, glyphs: list[Glyph], row: list[Glyph]) -> bool:
+    """Whether a letter of the next line ends closer to a small one than those of this row."""
+
+    def gap(others: Iterable[Glyph]) -> float:
+        return min((abs(glyph.bbox[0] - g.bbox[2]) for g in others if g.text.strip()), default=99)
+
+    size = glyph.size / 0.7
+    below = (g for g in glyphs if 0.2 < (g.origin[1] - glyph.origin[1]) / size < 0.7)
+    letters = (g for g in below if g.size > 1.15 * glyph.size and re.match(r"[\w)\]]", g.text))
+    return gap(letters) < min(0.06 * size, gap(row))
 
 
 def follows(x: float, row: list[Glyph], size: float) -> bool:
@@ -474,16 +494,39 @@ def label_ends(line: Line) -> list[float]:
     found = []
     seen = ""
     end = line.box[0]
+    gaps: list[float] = []
+    second = None  # where the second word starts
     for text, glyph in line.pieces:
-        if len(seen.split()) > 4:
-            break
         if glyph and text.strip():
-            row = re.fullmatch(r"\d+\s", seen) and glyph.bbox[0] - end > 0.7 * line.size
-            if row or re.search(r"(?:^|\s)\S*(?::|\d[.)])\s$", seen):
-                found.append(glyph.bbox[0])
+            start = glyph.bbox[0]
+            if seen.endswith(" "):
+                gaps.append(start - end)
+                second = second or start
+                row = re.fullmatch(r"\d+\s", seen) and gaps[-1] > 0.7 * line.size
+                colon = re.search(r"(?:^|\s)\S*(?::|\d[.)])\s$", seen)
+                if (row or colon) and len(seen.split()) <= 4:
+                    found.append(start)
             end = glyph.bbox[2]
         seen += text
+    # A label without a colon, as "Caution", has a wider gap than there is between other words
+    if len(gaps) > 2 and re.match(r"[A-Z][A-Za-z]+\s", seen):
+        if gaps[0] > max(0.7 * line.size, 1.2 * max(gaps[1:])):
+            found.append(second)
     return found
+
+
+def text_beside_label(lines: list[Line]) -> float:
+    """How far the text begins to the right of a label such as "NOTE:", if it has its own column."""
+    first, *others = lines
+    for start in label_ends(first):
+        if others and all(abs(line.box[0] - start) < 0.3 * line.size for line in others):
+            return start - first.box[0]
+    if not others:
+        before = [g for g in ink_of(first) if g.text == ":"][:1]
+        after = [x for x in label_ends(first)[:1] if before and x > before[0].bbox[2]]
+        if after and after[0] - before[0].bbox[2] > 0.7 * first.size:
+            return after[0] - first.box[0]
+    return 0
 
 
 def content_start(line: Line) -> float:
@@ -529,8 +572,13 @@ def is_new_line(last: Line, line: Line, longest: float, limit: float) -> bool:
         return True
     if last.text.endswith(":") and line.text.endswith(":") and not line.text[0].islower():
         return True  # one label below the other
-    if LABEL.match(last.text) and LABEL.match(line.text):
-        return True  # an entry with a label below another one
+    for start in (LABEL, ASSIGNMENT):
+        if start.match(last.text) and start.match(line.text):
+            return True  # an entry with a label below another one, or two steps of a program
+    if REMARK.match(line.text):
+        return True
+    if CASE.match(last.text) and CASE.match(line.text):
+        return True  # the conditions beside a large brace
     needed = end_with_next_word(last, line)
     if needed + 2 * line.size < longest:
         return True

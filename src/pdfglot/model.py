@@ -92,6 +92,7 @@ class Shape:
     curved: bool
     paint: Paint
     source: Source
+    ends: tuple[tuple[float, float], ...] = ()  # of a single straight line
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -211,7 +212,9 @@ class Block:
     pitch: float = 0
     cell: Box | None = None  # the table cell the text belongs to
     centred: bool = False  # in its cell, or in its column if it has no cell
+    at_right: bool = False  # its lines end below each other and start anywhere
     indent: float = 0  # of the first line
+    tab: float = 0  # where the text beside a label such as "NOTE:" begins
     leader: Leader | None = None  # only for a title in a table of contents
     # Where the translation may go: left, first baseline, right, bottom
     space: Box = (0, 0, 0, 0)

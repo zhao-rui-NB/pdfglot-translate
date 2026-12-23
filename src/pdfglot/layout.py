@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field, replace
+from math import hypot
 
 from .font import Fonts
 from .model import Block, Box, Glyph, Leader, Paint, Shape, Span, Stack
@@ -15,6 +16,7 @@ HAN = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]")
 # Keep "Figure 3" and "3.3 V" on one line
 GLUE = re.compile(r"(?<=[A-Za-z]) (?=\d)|(?<=\d) (?=[A-Za-zΩµμ°%]{1,3}(?![A-Za-z]))")
 BREAK_AFTER = "/-_=?&."
+NOTE = re.compile(r"[^:：]{1,16}[:：]\s*")
 LABEL = re.compile(r"\S+? ?\d[\d.-]*[.:：]?\s*|\S+ [A-Z][\d.-]*[.:：]\s*")  # "表 3."
 
 
@@ -43,6 +45,7 @@ class FillItem:
     box: Box
     paint: Paint
     radius: float
+    corners: tuple[tuple[float, float], ...] = ()  # of a slanted line
 
 
 @dataclass
@@ -76,8 +79,12 @@ def place(block: Block, fonts: Fonts) -> Placed | None:
     # Prefer the original height, then the free space below, then smaller letters
     for scale in SIZES:
         size = block.size * scale
-        tokens = _tokens(_units(block, fonts, size, scale))
-        lines = _wrap(tokens, right - left, block.indent, 0.02 * size)
+        units = _units(block, fonts, size, scale)
+        indent = block.indent
+        beside = block.tab and not block.centred and not block.at_right
+        if beside and _move_to_tab(units, block.tab, NOTE, block.base):
+            indent = -block.tab
+        lines = _wrap(_tokens(units), right - left, indent, 0.02 * size)
         if lines is None:
             continue
         pitch = block.pitch * (scale if len(lines) > len(block.lines) else 1)
@@ -85,7 +92,7 @@ def place(block: Block, fonts: Fonts) -> Placed | None:
         if len(lines) <= len(block.lines) or last + 0.2 * size <= bottom:
             room = max(bottom - 0.2 * size, block.lines[-1].baseline) - last
             levels = _levels(lines, baseline, pitch, size, scale, room)
-            return _set(block, lines, left, levels, size, scale)
+            return _set(block, lines, left, indent, levels, size, scale)
     return None
 
 
@@ -121,7 +128,7 @@ def _place_title(block: Block, leader: Leader, fonts: Fonts) -> Placed | None:
         size = block.size * scale
         units = _units(block, fonts, size, scale)
         if leader.tab:
-            _move_to_tab(units, leader.tab - left)
+            _move_to_tab(units, leader.tab - left, LABEL)
         lines = _wrap(_tokens(units), stop - left, block.indent, 0.02 * size)
         if lines and len(lines) <= len(block.lines):
             break
@@ -129,7 +136,7 @@ def _place_title(block: Block, leader: Leader, fonts: Fonts) -> Placed | None:
         return None
     first = baseline - block.pitch * (len(lines) - 1)
     levels = [first + number * block.pitch for number in range(len(lines))]
-    placed = _set(block, lines, left, levels, size, scale)
+    placed = _set(block, lines, left, block.indent, levels, size, scale)
     if leader.dots:
         gap = leader.dots[0].bbox[0] - block.lines[-1].box[2]
         gap = min(max(gap, 0.15 * size), size)
@@ -145,11 +152,22 @@ def _place_title(block: Block, leader: Leader, fonts: Fonts) -> Placed | None:
     return placed
 
 
-def _move_to_tab(units: list[_Unit], tab: float) -> None:
-    """Let the text after a label such as "Table 3." start at the same place in all lines."""
-    label = LABEL.match("".join(unit.char for unit in units))
-    if label and label.end() < len(units):
-        units[label.end()].before += max(0, tab - _width(units[: label.end()]))
+def _move_to_tab(
+    units: list[_Unit], tab: float, label: re.Pattern[str], base: Span | None = None
+) -> bool:
+    """Let the text after a label such as "Table 3." start at the same place in all lines.
+
+    A label can also be a word that looks different from the text, which has the span ``base``.
+    """
+    found = label.match("".join(unit.char for unit in units))
+    end = found.end() if found else 0
+    if not found and base and units[0].span is not base:
+        own = units[0].span
+        end = next((i for i, u in enumerate(units) if u.span is not own and u.char != " "), 0)
+    if not 0 < end < len(units):
+        return False
+    units[end].before += max(0, tab - _width(units[:end]))
+    return True
 
 
 def _join_dots(placed: Placed, leader: Leader, start: float) -> None:
@@ -303,13 +321,22 @@ def _set_stack(
             top, bottom = top - half, bottom + half
             fill = tuple((operator.lower(), values) for operator, values in paint.stroke)
             paint = replace(paint, fill=fill, color_space=paint.stroke_space, render_mode=0)
-        placed.fills.append(FillItem((x0, top, x1, bottom), paint, 0))
+        corners = ()
+        if shape.ends and min(x1 - x0, bottom - top - 2 * half) > 0.2:
+            (ax, ay), (bx, by) = (
+                (x + (px - left) * scale, baseline + (py - level) * scale) for px, py in shape.ends
+            )
+            length = hypot(bx - ax, by - ay)
+            sx, sy = half * (ay - by) / length, half * (bx - ax) / length  # to the side
+            corners = (ax + sx, ay + sy), (bx + sx, by + sy), (bx - sx, by - sy), (ax - sx, ay - sy)
+        placed.fills.append(FillItem((x0, top, x1, bottom), paint, 0, corners))
 
 
 def _set(
     block: Block,
     lines: list[list[_Unit]],
     left: float,
+    indent: float,
     levels: list[float],
     size: float,
     scale: float,
@@ -317,9 +344,11 @@ def _set(
     placed = Placed(scale=scale)
     edge = begin_x = left
     for number, (line, y) in enumerate(zip(lines, levels, strict=True)):
-        x = left - (block.indent if number else 0)
+        x = left - (indent if number else 0)
         if block.centred:
             x = (block.space[0] + block.space[2] - _width(line)) / 2
+        elif block.at_right:
+            x = block.space[2] - _width(line)
         begin_x = min(begin_x, x)
         starts: dict[int, tuple[Span, float, float]] = {}
         run: TextItem | None = None

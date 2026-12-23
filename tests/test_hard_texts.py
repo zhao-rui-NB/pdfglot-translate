@@ -133,7 +133,7 @@ def test_only_the_odd_sign_stays(make_pdf, tmp_path):
         page.obj.Resources.Font["/F2"].ToUnicode = pdf.make_stream(
             b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
             b"1 begincodespacerange <00> <ff> endcodespacerange\n"
-            b"1 beginbfchar <4e> <d835dc41> endbfchar endcmap end end"
+            b"1 beginbfchar <4e> <03f5> endbfchar endcmap end end"
         )
 
     page = """BT /F1 9 Tf 20 100 Td (Interrupt Enable for processor ) Tj /F2 9 Tf (N) Tj
