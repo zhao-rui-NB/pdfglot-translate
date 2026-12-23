@@ -98,7 +98,7 @@ pip install -e ./desktop
 pdfglot-desktop
 ```
 
-更多說明在 [desktop/README.md](desktop/README.md)。
+第一次打開時，會一步一步帶你準備模型：找到 LM Studio、下載推薦的模型，或改用雲端服務。更多說明在 [desktop/README.md](desktop/README.md)。
 
 ## 指令
 
@@ -151,7 +151,7 @@ pdfglot translate 檔案.pdf --url https://服務的網址/v1 --model 模型名�
 4. 只移除已翻好的原文，在同一個位置寫上譯文。
 5. 比對前後畫面，確認其他地方沒有改變。
 
-判斷靠的是文字位置、字型和線條，沒有針對特定廠商或文件的規則。完整的[判斷規則與限制](docs/rules.zh-TW.md)都有列出來。
+判斷靠的是文字位置、字型和線條，沒有針對特定廠商或文件的規則。怎麼一步一步決定要不要翻譯，請看[流程圖](docs/flow.zh-TW.md)。完整的[判斷規則與限制](docs/rules.zh-TW.md)也都有列出來。
 
 ## 目前的限制
 
@@ -172,7 +172,7 @@ pytest
 ruff check .
 ```
 
-程式架構在 [docs/architecture.md](docs/architecture.md)。請不要把原廠 PDF 加進專案，測試會自己產生 PDF。
+程式架構在 [docs/architecture.md](docs/architecture.md)。改了辨識或判斷的方法時，請同時更新[流程圖](docs/flow.zh-TW.md)和[判斷規則](docs/rules.zh-TW.md)；忘記更新流程圖時，測試會提醒。請不要把原廠 PDF 加進專案，測試會自己產生 PDF。
 
 需要長文件來測速度或試排版時，可以用程式產生，頁數自己決定：
 

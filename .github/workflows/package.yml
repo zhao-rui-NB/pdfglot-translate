@@ -6,7 +6,7 @@ on:
   push:
     branches: ["**"]
     tags: ["v*"]
-    paths: ["packaging/**", ".github/workflows/package.yml", "tests/test_build.py"]
+    paths: ["packaging/**", "desktop/pyproject.toml", ".github/workflows/package.yml", "tests/test_build.py"]
 permissions:
   contents: read
 env:

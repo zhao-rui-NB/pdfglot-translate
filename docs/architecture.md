@@ -34,6 +34,8 @@ The desktop app is a package of its own in `desktop/`. Nothing in `src/` knows a
 | `app.py` | The window: connects the core, the pages and the columns |
 | `tab.py` | One open document: its state and its core process |
 | `columns.py` | Width of the columns; only a line moves while one is pulled |
+| `server.py` | The model server: whether it is there, which model is used, the key |
+| `guide.py`, `lmstudio.py` | Steps of the first start; finds LM Studio and lets it download a model |
 | `core.py` | Second process that works on the PDF; commands and events are tuples |
 | `viewer.py` | The pages, original and translation side by side |
 | `render.py` | Thread that draws pages with PDFium |
@@ -84,6 +86,14 @@ nothing else on the page moves.
 **Tables.** Each cell is judged by its own content, never by column titles. A cell with a
 sentence becomes a block of its own whose space is that cell. All other table text keeps its
 original instructions. If a cell border runs through text, the cells are not trusted.
+
+**Flow charts.** `docs/flow.zh-TW.md` shows readers how a text is judged. Whoever changes how
+text is recognised, chosen or checked also corrects the charts and `docs/rules.zh-TW.md`.
+`tests/test_flow.py` fails until somebody has looked at them.
+
+**First start.** The guide only offers steps: LM Studio is started and a model downloaded after a
+click, and by LM Studio itself. A cloud service is never chosen by the app. When the address changes
+to another server, the key and the model are forgotten, so that no key reaches the wrong one.
 
 **Desktop app.** Every open document has a second process for its PDF work, so the window
 never waits. If that process stops, the window starts a new one and opens the saved work

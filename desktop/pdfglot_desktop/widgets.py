@@ -12,6 +12,7 @@ from . import screen
 from .look import FOCUS, SIGN, Look, mix
 
 TIP_CHECK, TIP_TIME = 60, 4000  # milliseconds
+LONGEST_LIST = 12  # lines, a longer one scrolls
 TURN = 1.1  # seconds for one turn of the ring
 MOVES = {"done": 0.45, "review": 0.4}  # signs that move once when they appear, in seconds
 
@@ -290,10 +291,11 @@ class Field(Rounded):
         self.entry.pack(fill="x", expand=True, padx=look.px(10))
         self.bind("<Button-1>", lambda event: self.entry.focus_set())
         self.entry.bind("<FocusIn>", lambda event: self.paint(c.field, c.accent))
-        self.entry.bind("<FocusOut>", lambda event: (self.paint(c.field, c.edge), self._done()))
-        self.entry.bind("<Return>", lambda event: self._done())
+        self.entry.bind("<FocusOut>", lambda event: (self.paint(c.field, c.edge), self.finish()))
+        self.entry.bind("<Return>", lambda event: self.finish())
 
-    def _done(self) -> None:
+    def finish(self) -> None:
+        """Hand over what was typed, if it is new."""
         if self.entry.get() != self.value:
             self.value = self.entry.get()
             self.done(self.value)
@@ -337,10 +339,8 @@ class Choice(Button):
         rows.show([Row(value, text) for value, text in self.choices], self.current)
         rows.pack(fill="both", expand=True, pady=look.px(4))
         needed = max(look.text.measure(text) for _, text in self.choices) + look.px(64)
-        width, height = (
-            max(self.winfo_width(), needed),
-            look.px(8) + len(self.choices) * rows.height,
-        )
+        width = max(self.winfo_width(), needed)
+        height = look.px(8) + min(len(self.choices), LONGEST_LIST) * rows.height
         x, y = self.winfo_rootx(), self.winfo_rooty() + self.winfo_height() + look.px(4)
         popup.geometry(f"{width}x{height}+{x}+{y}")
         popup.update_idletasks()

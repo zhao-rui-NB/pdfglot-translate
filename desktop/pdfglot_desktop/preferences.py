@@ -32,6 +32,7 @@ class Preferences:
     source: str = "en"  # languages, see pdfglot.languages
     target: str = "zh-TW"
     glossary: str = ""
+    guided: bool = False  # whether the guide of the first start is done
     recent: list[str] = field(default_factory=list)
     width: int = 1360  # of the window, at a scale of 100 %
     height: int = 820
