@@ -326,7 +326,8 @@ def make_markup(
 
 
 def without_tags(source: str) -> str:
-    return re.sub(r"<[^>]*>", " ", source)
+    """Also without values such as <label>, but with all that stands in "a < b and c > d"."""
+    return re.sub(r"<(?! )[^<>]*>", " ", source)
 
 
 def ordinary_words(block: Block) -> list[str]:

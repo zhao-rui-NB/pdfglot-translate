@@ -6,7 +6,7 @@ Their parts look like short lines of text. Nothing in them may move, so they sta
 from __future__ import annotations
 
 import re
-from itertools import pairwise
+from itertools import groupby, pairwise
 
 from .geometry import union
 from .lines import PRIVATE, SENTENCE, ink_of, is_lowered
@@ -29,8 +29,10 @@ def find_formulas(lines: list[Line], shapes: list[Shape]) -> list[tuple[Box, lis
     typed = [line for line in lines if re.fullmatch(r"[_ ]{3,}", line.text)]
     lines = [line for line in lines if line not in typed]
     bars += [(x.box[0], x.baseline + 0.1 * x.size, x.box[2], x.baseline + 1) for x in typed]
-    for bar in bars:
-        parts = [] if goes_on(bar, bars) else _fraction(bar, lines)
+    dashed = {bar: line for line in lines for bar in _dashes(line)}
+    for bar in [*bars, *dashed]:
+        rest = [line for line in lines if line is not dashed.get(bar)]
+        parts = [] if goes_on(bar, bars) else _fraction(bar, rest)
         if not parts:
             continue
         box = union([bar, *(line.box for line in parts)])
@@ -44,6 +46,19 @@ def find_formulas(lines: list[Line], shapes: list[Shape]) -> list[tuple[Box, lis
             parts += [line for line in other[1] if line not in parts]
         found.append((box, parts))
     return [(box, parts) for box, parts in found if _has_sign(parts) or _has_subscript(parts)]
+
+
+def _dashes(line: Line) -> list[Box]:
+    """Fraction bars that are written as a row of dashes after a sign such as "="."""
+    found = []
+    last = ""
+    for dash, run in groupby(ink_of(line), key=lambda glyph: glyph.text == "-"):
+        glyphs = list(run)
+        if dash and len(glyphs) >= 4 and last in {*"=<>≤≥"}:
+            y = line.baseline - 0.3 * line.size
+            found.append((glyphs[0].bbox[0], y, glyphs[-1].bbox[2], y + 1))
+        last = glyphs[-1].text
+    return found
 
 
 def _has_sign(parts: list[Line]) -> bool:

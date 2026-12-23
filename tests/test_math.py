@@ -148,3 +148,28 @@ def test_a_paragraph_beside_a_formula_is_no_table(blocks):
     [text] = [block for block in blocks(page) if block.source.startswith("The sum")]
     assert text.keep is None
     assert text.source.endswith("as soon as the unit has started")
+
+
+def test_names_between_two_comparisons_keep_their_subscript(blocks):
+    page = show("The limits are set when t", 20, 150) + show("1", 117.6, 147, 7)
+    page += show("< a and r", 124, 150) + show("2", 160.7, 147, 7) + show("> b here", 167, 150)
+    [block] = [block for block in blocks(page) if block.source.startswith("The limits")]
+    assert "< a and" in block.source and "> b" in block.source
+    assert set(block.names) == {"t1", "r2"}
+
+
+def test_an_index_above_a_line_of_dashes_stays_with_its_name(blocks):
+    page = show("Rate", 60, 150) + show("Max", 80.2, 147, 7)
+    page += show("Error = --------------- x 5", 20, 143.5) + show("Rate", 66, 137)
+    texts = [line.text for block in blocks(page) for line in block.lines]
+    assert "RateMax" in texts
+
+
+def test_a_row_of_dashes_is_a_fraction_bar(blocks):
+    page = show("Closest rate", 52, 150) + show("Usual rate", 56, 137)
+    page += show("Error = ------------------ x 5", 20, 143.5)
+    page += show("Supply voltage ----------- 5 V", 20, 110) + show("Heat of the case", 20, 98)
+    found = blocks(page)
+    [formula] = [block for block in found if block.kind == "formula"]
+    assert len(formula.lines) == 3
+    assert "Heat of the case" in " ".join(block.source for block in found)

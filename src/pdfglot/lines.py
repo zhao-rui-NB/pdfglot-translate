@@ -326,7 +326,8 @@ def _is_exponent(glyph: Glyph, glyphs: list[Glyph], row: list[Glyph]) -> bool:
 
     size = glyph.size / 0.7
     below = (g for g in glyphs if 0.2 < (g.origin[1] - glyph.origin[1]) / size < 0.7)
-    return gap(g for g in below if g.size > 1.15 * glyph.size) < min(0.06 * size, gap(row))
+    letters = (g for g in below if g.size > 1.15 * glyph.size and re.match(r"[\w)\]]", g.text))
+    return gap(letters) < min(0.06 * size, gap(row))
 
 
 def follows(x: float, row: list[Glyph], size: float) -> bool:
