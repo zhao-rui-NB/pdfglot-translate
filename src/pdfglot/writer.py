@@ -135,6 +135,16 @@ class Canvas:
         self._emit("S" if line else "f")
         self._emit("Q")
 
+    def polygon(self, corners: Sequence[tuple[float, float]], paint: Paint) -> None:
+        self._use(paint)
+        self._emit("q")
+        x0, y0 = corners[0]
+        self._emit("cm", *map(_number, self._place(x0, y0)))
+        for number, (x, y) in enumerate(corners):
+            self._emit("l" if number else "m", _number(x - x0), _number(y0 - y))
+        self._emit("f")
+        self._emit("Q")
+
     def finish(self) -> None:
         self._end()
         if self.out:
@@ -147,7 +157,10 @@ class Canvas:
 def draw_placed(canvas: Canvas, items: Sequence[Placed], fonts: Fonts) -> None:
     for placed in items:
         for fill in placed.fills:
-            canvas.box(fill.box, fill.paint, fill.radius)
+            if fill.corners:
+                canvas.polygon(fill.corners, fill.paint)
+            else:
+                canvas.box(fill.box, fill.paint, fill.radius)
     for placed in items:
         for text in placed.texts:
             canvas.text(text, fonts)

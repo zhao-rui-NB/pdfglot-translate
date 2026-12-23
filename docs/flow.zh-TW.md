@@ -54,7 +54,7 @@ flowchart TD
     fraction -- 是 --> k6["整塊保留原樣"]
     fraction -- 否 --> columns{{"像沒有框線的表格？"}}
     columns -- 是 --> k3["保留英文<br/>無法確定欄位"]
-    columns -- 否 --> join["剩下的字接成一段一段<br/>中間隔著表格線的字不接在一起<br/>句子裡的分數、根號算一個字<br/>以下每一段分開判斷"]
+    columns -- 否 --> join["剩下的字接成一段一段<br/>中間隔著表格線的字不接在一起<br/>句子裡的分數、根號、求和算一個字<br/>以下每一段分開判斷"]
     join --> content{{"只有公式、代號、<br/>商標或指令的寫法？"}}
     content -- 是 --> k4["保留英文"]
     content -- 否 --> language{{"不是英文，<br/>或太多字認不出來？"}}
@@ -80,12 +80,12 @@ flowchart TD
 | 圖片或圖中文字 | 在圖片範圍內，或在 6 個以上靠近的圖形裡 | `analyze.py` 的 `find_figures` |
 | 目錄裡不用翻譯的部分 | 標題和頁碼中間有 5 個以上連續的點，或至少 5 行標題的右邊有對齊、由小到大的頁碼。只留點線和頁碼，標題會翻 | `contents.py` 的 `find_entries` |
 | 公式 | 分數：一條短橫線的上下各有一段置中的字，而且整塊裡有 =、×、< 等符號或下標。左右兩邊同高的部分算同一個公式。夾在句子裡的不算，那種會跟著句子搬動 | `formulas.py` 的 `find_formulas` |
-| 可能是表格，無法確定欄位 | 至少兩列，每列有三段以上分開的文字 | `analyze.py` 的 `find_aligned_columns` |
-| 公式 | 只有一行時：數學字型，或有 =、≤ 等符號而沒有普通單字。緊貼著運算符號的名稱，以及 where、for、if、and 不算普通單字 | `markup.py` 的 `is_formula` |
+| 可能是表格，無法確定欄位 | 至少兩列，每列有三段以上分開的文字，段落旁邊的公式不算 | `analyze.py` 的 `find_aligned_columns` |
+| 公式 | 只有一行時：數學字型，或有 =、≤ 等符號而沒有普通單字，或有 ∑、∫ 而普通單字不到 3 個。緊貼著運算符號的名稱，以及 where、for、if、and 不算普通單字 | `markup.py` 的 `is_formula` |
 | 只有編號或符號 | 例如單獨一個「1.」或「•」 | `analyze.py` 的 `_text_block` |
 | 只有編號、代號或符號 | 例如 RW、GPIO25、PA2/TX/SCK、rxd，或單獨一個全大寫的字，例如 PULL。同一頁的標題都用大寫時不算 | `markup.py` 的 `has_words`、`lone_names`，`analyze.py` 的 `find_names` |
 | 商標或版權標示 | 例如 © 開頭的短行 | `markup.py` 的 `is_notice` |
-| 指令的寫法 | 有待填的位置，例如 `git clone <address>` | `markup.py` 的 `is_syntax` |
+| 指令的寫法 | 有待填的位置，例如 `git clone <address>`；或只有演算法的關鍵字，例如 end for | `markup.py` 的 `is_syntax` |
 | 不是英文 | 中文字的數量超過英文單字的兩倍 | `analyze.py` 的 `_text_block` |
 | 有無法辨識的字元 | 平均每 10 個詞超過 1 個 | `analyze.py` 的 `_text_block` |
 | 名稱或公式，模型沒有更動 | 問過模型才知道，看第 4 張圖 | `answers.py` 的 `is_unchanged` |
@@ -138,13 +138,17 @@ flowchart TD
     spare -- 沒有 --> same{{"兩次以上原樣傳回，<br/>而且不像句子嗎？"}}
     same -- 是 --> k2["保留英文<br/>當成名稱或公式"]
     same -- 不是 --> lost{{"漏掉了名稱、數字或金額嗎？"}}
-    lost -- 沒有 --> f2["退回英文"]
+    lost -- 沒有 --> split
     lost -- 有 --> hide["把漏掉的部分換成記號再問，<br/>翻完放回去"]
-    hide -- 還是沒過 --> f2
+    hide -- 還是沒過 --> split{{"有兩個以上的句子嗎？"}}
+    split -- 沒有 --> f2["退回英文"]
+    split -- 有 --> single["一句一句翻，<br/>每句都要通過檢查"]
+    single -- 有一句沒過 --> f2
+    single -- 都過了 --> fit
     hide -- 過了 --> fit
     fit -- 放得下 --> done["寫上中文<br/>名稱的下標沿用原文的樣子"]
     fit -- 放不下 --> f3["退回英文"]
-    class known,code,check,terms,fit,more,spare,same,lost ask
+    class known,code,check,terms,fit,more,spare,same,lost,split ask
     class k1,k2 keep
     class f1,f2,f3 fail
     class done ok
@@ -169,7 +173,7 @@ flowchart TD
 | 譯文的金額不對 | 例如 2.5 billion 沒有寫成 2.5 十億，或 NT$ 變成美元 |
 | 只翻譯了一部分 | 連續四個以上的英文單字和原文一樣 |
 | 譯文長度異常 | 比原文的 3 倍再加 20 個字還長 |
-| 譯文混入了下一段的內容 | 短標題會附上下一段（目錄附上前後各 3 個標題）給模型參考，結果也翻了 |
+| 譯文混入了下一段的內容 | 短標題會附上同一欄的下一段（目錄附上前後各 3 個標題）給模型參考，結果也翻了 |
 | 字型缺少譯文裡的字 | 內建的中文字型沒有這個字 |
 | 譯文放不進原本的位置 | 縮到 85% 還是放不下 |
 | 模型伺服器沒有成功回答 | 連不上、逾時，或伺服器拒絕 |
@@ -182,4 +186,4 @@ flowchart TD
 
 `tests/test_flow.py` 會發現判斷規則的程式有變動。這時請看完上面的圖和表，把過時的地方改掉，再把下面這一行換成測試顯示的新值。
 
-<!-- rules: f88fd74407d94665 -->
+<!-- rules: ccc1d0be125150ec -->

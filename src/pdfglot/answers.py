@@ -68,6 +68,8 @@ def tidy(answer: str, source: str, target: Language = LANGUAGES["zh-TW"]) -> str
         answer = re.sub(close + re.escape(western) + r"(?!\w)\s*", rf"\1{chinese}", answer)
     if has_han(answer):
         answer = re.sub(r"(?<=[^.\d])\.$", "。", answer)
+    for number in re.findall(r"(?<![\d,])\d+,\d+(?![\d,])", source):  # as 0,15 in Europe
+        answer = re.sub(rf"(?<!\d){number.replace(',', '[、，]')}(?!\d)", number, answer)
     if not re.search(r"[.!?:。！？：]\W*$", TAG.sub("", source)):
         answer = answer.rstrip("。")
     if re.fullmatch(r"(?:Figure|Table)\s[\d.-]+\.", TAG.sub("", source).strip()):

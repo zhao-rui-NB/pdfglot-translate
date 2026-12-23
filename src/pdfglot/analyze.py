@@ -33,6 +33,7 @@ from .lines import (
     mono_share,
     runs_on,
     starts_item,
+    text_beside_label,
     within,
 )
 from .markup import (
@@ -55,6 +56,9 @@ from .stacks import join_stacks, shapes_in
 
 MATH_FONT = re.compile(r"math|cmmi|cmsy|cmex|symbolmt", re.I)
 WORD = re.compile(rf"[A-Za-z]{{2,}}|[{HAN}]")
+CAPTION = re.compile(  # but not a sentence such as "Figure 2 shows the"
+    r"(?:Fig(?:ure|\.)?|Table) ?[A-Z]?\d(?!\S* [a-z]+ (?:the|an?|how)\b)", re.I
+)
 SHORT = 3  # words; a heading such as "Run" cannot be translated without context
 NEAR = 3  # titles before and after a short one, which show what it is about
 LONG = 15  # letter sizes; shorter lines are labels or entries rather than running text
@@ -365,9 +369,19 @@ class _Page:
     def find_aligned_columns(self) -> None:
         """Rows with three or more separate parts are probably a table without lines."""
         rows = [list(r) for _, r in groupby(self.lines, key=lambda line: round(line.baseline))]
+        rows = [row[1:] if self._in_paragraph(row[0]) else row for row in rows]
         wide = [line for row in rows if len(row) >= 3 for line in row]
         if sum(len(row) >= 3 for row in rows) >= 2:
             self.take("table", Keep.COLUMNS, union(x.box for x in wide), wide)
+
+    def _in_paragraph(self, line: Line) -> bool:
+        """Whether a long line stands right above or below another one, as beside a formula."""
+        return any(
+            0 < abs(x.baseline - line.baseline) < 1.5 * line.size
+            and abs(x.box[0] - line.box[0]) < 0.5
+            and min(len(x.text.split()), len(line.text.split())) >= 7
+            for x in self.lines
+        )
 
     def find_figures(self) -> None:
         known = [
@@ -402,8 +416,10 @@ class _Page:
             self.take("figure", Keep.FIGURE, box, self.inside(box))
 
     def _is_watermark(self, box: Box) -> bool:
+        """The size of a curved shape is not known exactly, so allow for a small difference."""
         return any(
-            max(abs(a - b) for a, b in zip(box, x, strict=True)) < 1.1 for x in self.watermarks
+            max(abs(a - b) for a, b in zip(box, x, strict=True)) < max(1.1, 0.03 * (x[2] - x[0]))
+            for x in self.watermarks
         )
 
     def _labels(self, box: Box) -> list[Line]:
@@ -616,6 +632,9 @@ class _Page:
     def _only_looks_like_item(self, last: Line, line: Line, lines: list[Line]) -> bool:
         """A sentence may break before "V. The" or "10. Then", which look like list items."""
         marker = line.text.split()[0].strip("()[].")
+        if marker in ("-", "–", "—") and not starts_item(last):  # a dash in a sentence
+            level = abs(line.box[0] - last.box[0]) < 0.3 * line.size
+            return level and line.text[2:3].islower()
         if not marker.isalnum() or abs(line.box[0] - last.box[0]) > 0.3 * line.size:
             return False
         if re.search(r"[.:;!?。：；！？]$", last.text):
@@ -655,6 +674,8 @@ class _Page:
             block.indent = max(lines[0].box[0] - lines[1].box[0], 0)
             if block.indent < 0.8 * block.size:
                 block.indent = 0
+        if not skip:
+            block.tab = text_beside_label(lines)
         while skip and pieces:
             skip -= len(pieces.pop(0)[0])
         while pieces and not pieces[0][0].strip():
@@ -722,13 +743,16 @@ class _Page:
 
     def find_centred(self) -> None:
         """Titles in the middle of the page, of their column, or above their table."""
-        text = [
-            line.box for block in self.blocks if block.keep != Keep.MARGIN for line in block.lines
-        ]
+        open_blocks = [block for block in self.blocks if block.keep != Keep.MARGIN]
+        text = [line.box for block in open_blocks for line in block.lines]
         if not text:
             return
+        captions = [b for b in self.blocks if not b.keep and CAPTION.match(plain_source(b))]
+        titles = [line.box for block in captions for line in block.lines]
+        cells = [line.box for b in open_blocks if b.kind in ("table", "cell") for line in b.lines]
         columns = [union(text)]
         columns += [b.box for b in self.blocks if b.kind == "table" or len(b.lines) >= 3]
+        shown = [b.box for b in self.blocks if b.kind in ("table", "figure")]
         for block in self.blocks:
             if (
                 block.keep
@@ -739,14 +763,59 @@ class _Page:
             ):
                 continue
             boxes, size = [line.box for line in block.lines], block.size
-            same = sum(abs(box[0] - boxes[0][0]) < 1 for box in text)
-            if same > sum(abs(box[0] - boxes[0][0]) < 1 for box in boxes):
+            same = [box for box in text if abs(box[0] - boxes[0][0]) < 1 and box not in boxes]
+            if self._ends_at_right(block, text):
+                block.at_right, block.indent = True, 0
+                continue
+            chance = titles + cells if block in captions else titles
+            if any(box not in chance for box in same):
                 continue  # several lines start here, so they are aligned at the left
+            _, top, right, bottom = block.box
+            middles = [box[0] + box[2] for box in boxes]
+            # Only what is not at the left edge of the text, a table or a picture can be centred
+            edges = [*columns, *(box for box in shown if touches(box, block.box, 3 * size))]
+            free = not starts_item(block.lines[0]) and not any(
+                abs(box[0] - boxes[0][0]) < size and box[2] - right > 3 * size for box in edges
+            )
+            if block in captions and free and max(middles) - min(middles) < 0.8 * size:
+                # It has its place below or above a picture, which is not always recognised
+                if any(
+                    abs(box[2] - right) < 0.2 * size and boxes[0][0] - box[0] > 3 * size
+                    for box in columns
+                ):
+                    block.at_right, block.indent = True, 0
+                    continue
+                level = (b for b in text if abs(b[3] - boxes[0][3]) < 1 and b not in titles)
+                if not any(0 < b[0] - boxes[0][2] < 5 * size for b in level):
+                    block.centred, block.indent = True, 0
+                    continue
+            if same:
+                continue
+            near = [b for b in text if 0 < max(b[1] - bottom, top - b[3]) < 1.5 * size]
+            if len(boxes) == 1 and free:
+                if any(
+                    abs(b[0] + b[2] - middles[0]) < 0.6 * size
+                    and abs(b[0] - boxes[0][0]) > 1.5 * size
+                    for b in near
+                ):
+                    block.centred, block.indent = True, 0  # below or above another centred line
+                    continue
             for left, _, right, _ in columns:
                 sides = [(box[0] - left, right - box[2]) for box in boxes]
                 if all(min(a, b) > 1.5 * size and abs(a - b) < 0.4 * size for a, b in sides):
                     block.centred, block.indent = True, 0
                     break
+
+    @staticmethod
+    def _ends_at_right(block: Block, text: list[Box]) -> bool:
+        """Whether only the ends of its lines, and of those next to it, are below each other."""
+        size, (_, top, right, bottom) = block.size, block.box
+        near = [b for b in text if b[1] < bottom + size and b[3] > top - size and b[0] < right]
+        ends = [b for b in near if abs(b[2] - right) < 0.5]
+        starts = [b[0] for b in ends]
+        alone = not any(abs(b[0] - x) < 1 and abs(b[2] - right) > 1 for x in starts for b in text)
+        inside = all(b in ends for b in near if b[2] > min(starts))
+        return len(ends) > 1 and max(starts) - min(starts) > 3 * size and alone and inside
 
     def set_space(self) -> None:
         """How far a translation may extend without running into anything."""
@@ -810,6 +879,10 @@ class _Page:
                 half = min(end - middle, middle - max([start, *(x + 4 for x in before)]))
                 half = max(half, (block.box[2] - block.box[0]) / 2)
                 left, right = middle - half, middle + half
+            elif block.at_right:
+                before = [b[2] + 4 for b in inner if b[1] < bottom and b[3] > top and b[2] <= left]
+                start = min(c[0] for c in [block.box, *columns])
+                left, right = min(block.box[0], max([start, *before])), block.box[2]
             elif block.centred:
                 edge = min(3, block.box[0] - block.cell[0])
                 left, right = block.cell[0] + edge, block.cell[2] - edge
@@ -864,7 +937,9 @@ def analyze(
     texts = [b for b in blocks if not b.keep]
     for number, (block, following) in enumerate(pairwise(texts), 1):
         if len(block.source.split()) <= SHORT and not block.leader:
-            block.context = plain_source(following)
+            near = texts[number : number + NEAR]  # in the same column, if there are several
+            below = (b for b in near if b.box[0] < block.box[2] and b.box[2] > block.box[0])
+            block.context = plain_source(next(below, following))
             if following.leader:
                 block.context = "; ".join(plain_source(b) for b in texts[number : number + NEAR])
     titles = [b for b in blocks if b.leader and b.source]

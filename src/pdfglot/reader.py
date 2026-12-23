@@ -17,6 +17,7 @@ import pikepdf
 
 from .geometry import IDENTITY, bounds, multiply, to_display, upright_view
 from .model import Glyph, Link, Matrix, PageContent, Paint, Shape, Source, UnsupportedPage
+from .tex import read_sign
 
 SHOW_TEXT = {"Tj", "TJ", "'", '"'}
 SETS_POSITION = {"BT", "Tm", "Td", "TD", "T*", "'", '"'}
@@ -87,17 +88,21 @@ def _set_stroke(state: _State, op: str, args: Any, resources: Any) -> None:
     state.stroke, state.stroke_space = (*select, (op, tuple(args))), space
 
 
-def symbol_text(font: Any, code: bytes) -> str | None:
-    """The meaning of a code in the Symbol font, if the PDF itself does not tell it."""
-    if font.get("/Subtype") == "/Type0":
-        return None
+def symbol_text(font: Any, code: bytes, text: str) -> str | None:
+    """The meaning of a letter in the Symbol font, if the PDF does not tell it or is wrong.
+
+    This font has no Latin letters. Some programs still name the letter that has the same
+    code in other fonts, so that a "µ" seems to be an "m", which makes 300 µs to 300 ms.
+    """
     try:
         name = str(font.get("/BaseFont", "")).lstrip("/").split("+")[-1]
     except UnicodeDecodeError:  # some programs write Chinese font names in an old encoding
         return None
-    if name != "Symbol" or "/ToUnicode" in font or "/Encoding" in font or len(code) != 1:
+    if name not in ("Symbol", "SymbolMT") or text in SYMBOL.values():
         return None
-    return SYMBOL.get(code[0])
+    if len(text) == 1 and (ord(text) < 0x100 or 0xF000 <= ord(text) < 0xF100):
+        return SYMBOL.get(ord(text) & 0xFF)  # the code itself can be the number of a glyph
+    return SYMBOL.get(code[0]) if len(code) == 1 and "/ToUnicode" not in font else None
 
 
 def is_unnamed_bullet(font: Any, code: bytes, text: str) -> bool:
@@ -189,7 +194,8 @@ class _Walker:
                     box = bounds(points)
                     source = Source(path, index, 0)
                     paint = state.paint if op in FILLS else self._outlined(state)
-                    self.shapes.append(Shape(box, op in FILLS, curved, paint, source))
+                    ends = tuple(points) if len(points) == 2 and op in STROKES else ()
+                    self.shapes.append(Shape(box, op in FILLS, curved, paint, source, ends))
                 points, curved = [], False
             elif op == "q":
                 stack.append(replace(state))
@@ -260,7 +266,7 @@ class _Walker:
                 char = self.chars[len(self.glyphs)]
                 mono, bold = self._look(state.font, char["fontname"])
                 width = char["adv"] / (state.size * state.scale)
-                text, missing = symbol_text(state.font, code) or char["text"], 0
+                text, missing = symbol_text(state.font, code, char["text"]) or char["text"], 0
                 if is_unnamed_bullet(state.font, code, text):
                     text = "•"
                     missing = 0 if width else own_width(state.font, code)
@@ -269,16 +275,23 @@ class _Walker:
                 local = (state.scale, 0, 0, 1, 0, state.rise)
                 matrix = multiply(multiply(local, tm), state.ctm)
                 dx, dy = self._offset(char, matrix, state)
+                origin = to_display(0, 0, matrix, self.view, self.height)
+                top, bottom = char["top"] - dy, char["bottom"] - dy
+                sign = read_sign(char["fontname"], code, text)
+                if sign:
+                    size = state.size * hypot(matrix[2], matrix[3])
+                    text = sign[0]
+                    top, bottom = origin[1] - sign[1] * size, origin[1] + sign[2] * size
                 self.glyphs.append(
                     Glyph(
                         text=text,
                         bbox=(
                             char["x0"] + dx,
-                            char["top"] - dy,
+                            top,
                             char["x1"] + dx + missing * state.size * abs(matrix[0]),
-                            char["bottom"] - dy,
+                            bottom,
                         ),
-                        origin=to_display(0, 0, matrix, self.view, self.height),
+                        origin=origin,
                         upright=char["upright"] and abs(char["matrix"][0]) > abs(char["matrix"][1]),
                         font_name=char["fontname"],
                         code=code,
