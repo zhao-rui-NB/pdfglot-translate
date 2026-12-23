@@ -926,6 +926,7 @@ class App:
         for tab in self.tabs:
             tab.send("quit")
         self.root.withdraw()
+        self.renderer.stop()
         for timer in self.root.tk.splitlist(self.root.tk.call("after", "info")):
             self.root.tk.call("after", "cancel", timer)  # the widgets still own the commands
         end = monotonic() + 15

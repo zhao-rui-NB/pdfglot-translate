@@ -41,6 +41,7 @@ def close_app(app):
     try:
         app.quit()
     finally:
+        app.renderer.stop()  # two of them at once would disturb the next test
         for tab in app.tabs:
             tab.process.kill()
         _guard[0].allow(0)

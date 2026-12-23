@@ -1,4 +1,7 @@
-"""Draws pages in a thread of its own. PDFium is only used there."""
+"""Draws pages in a thread of its own. PDFium is only used there.
+
+PDFium must never run in two threads at once, so a process has only one renderer at a time.
+"""
 
 from __future__ import annotations
 
@@ -27,6 +30,7 @@ class Renderer(threading.Thread):
         self.finished: SimpleQueue = SimpleQueue()
         self._jobs: list[Job] = []
         self._change = threading.Condition()
+        self._stopped = False
         self._path: Path | None = None
         self._document: pdfium.PdfDocument | None = None
         self.start()
@@ -37,17 +41,28 @@ class Renderer(threading.Thread):
             self._jobs = jobs
             self._change.notify()
 
+    def stop(self) -> None:
+        """Finish the picture that is being drawn, and end."""
+        with self._change:
+            self._stopped = True
+            self._change.notify()
+        self.join(5)
+
     def run(self) -> None:
         while True:
             with self._change:
-                while not self._jobs:
+                while not self._jobs and not self._stopped:
                     self._change.wait()
+                if self._stopped:
+                    break
                 job = self._jobs.pop(0)
             try:
                 picture = self._draw(job)
             except (pdfium.PdfiumError, OSError):
                 picture = None
             self.finished.put((job.key, picture))
+        if self._document:
+            self._document.close()
 
     def _draw(self, job: Job):
         if isinstance(job.source, bytes):

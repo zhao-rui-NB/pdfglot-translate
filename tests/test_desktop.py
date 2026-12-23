@@ -13,6 +13,7 @@ from conftest import PAGE, add_fonts
 
 pytest.importorskip("pdfglot_desktop", reason="the desktop app is not installed")
 app_module = pytest.importorskip("pdfglot_desktop.app")
+from pdfglot_desktop.render import Job, Renderer  # noqa: E402
 from pdfglot_desktop.widgets import Row, RowList  # noqa: E402
 
 if sys.platform == "linux" and not os.environ.get("DISPLAY"):
@@ -321,6 +322,17 @@ def test_pages_are_shown_in_small_pieces(app, make_pdf):
     assert sizes and max(sizes) <= (512, 256)
     whole = viewer._size(1)
     assert len(viewer.tiles) * 512 * 256 < 2 * whole[0] * whole[1]  # only what is near
+
+
+def test_drawing_ends_with_the_app(make_pdf):
+    path = make_pdf(PAGE, prepare=add_fonts)
+    for _ in range(3):
+        renderer = Renderer()
+        renderer.want([Job(number, path, 0, 4) for number in range(3)])
+        key, picture = renderer.finished.get(timeout=30)
+        assert key == 0 and picture
+        renderer.stop()
+        assert not renderer.is_alive()
 
 
 def test_zoom_controls_stay_in_place(app, make_pdf):
