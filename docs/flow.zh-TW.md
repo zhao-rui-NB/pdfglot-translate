@@ -50,11 +50,11 @@ flowchart TD
     table -- 否 --> contents{{"是目錄的一行嗎？<br/>標題、點線或空白、頁碼"}}
     contents -- 是 --> title["只拿標題往下判斷<br/>編號、點線和頁碼留著"]
     title --> content
-    contents -- 否 --> fraction{{"是分數公式嗎？<br/>橫線的上下都有字"}}
+    contents -- 否 --> fraction{{"是獨立的分數公式嗎？<br/>橫線的上下都有字，<br/>而且不在句子裡"}}
     fraction -- 是 --> k6["整塊保留原樣"]
     fraction -- 否 --> columns{{"像沒有框線的表格？"}}
     columns -- 是 --> k3["保留英文<br/>無法確定欄位"]
-    columns -- 否 --> join["剩下的字接成一段一段<br/>中間隔著表格直線的字不接在一起<br/>以下每一段分開判斷"]
+    columns -- 否 --> join["剩下的字接成一段一段<br/>中間隔著表格線的字不接在一起<br/>句子裡的分數、根號算一個字<br/>以下每一段分開判斷"]
     join --> content{{"只有公式、代號、<br/>商標或指令的寫法？"}}
     content -- 是 --> k4["保留英文"]
     content -- 否 --> language{{"不是原文的語言，<br/>或太多字認不出來？"}}
@@ -79,11 +79,11 @@ flowchart TD
 | 表格 | 框線圍出至少兩格 | `analyze.py` 的 `find_tables` |
 | 圖片或圖中文字 | 在圖片範圍內，或在 6 個以上靠近的圖形裡 | `analyze.py` 的 `find_figures` |
 | 目錄裡不用翻譯的部分 | 標題和頁碼中間有 5 個以上連續的點，或至少 5 行標題的右邊有對齊、由小到大的頁碼。只留點線和頁碼，標題會翻 | `contents.py` 的 `find_entries` |
-| 公式 | 分數：一條短橫線的上下各有一段置中的字，而且整塊裡有 =、×、< 等符號或下標。左右兩邊同高的部分算同一個公式 | `formulas.py` 的 `find_formulas` |
+| 公式 | 分數：一條短橫線的上下各有一段置中的字，而且整塊裡有 =、×、< 等符號或下標。左右兩邊同高的部分算同一個公式。夾在句子裡的不算，那種會跟著句子搬動 | `formulas.py` 的 `find_formulas` |
 | 可能是表格，無法確定欄位 | 至少兩列，每列有三段以上分開的文字 | `analyze.py` 的 `find_aligned_columns` |
-| 公式 | 只有一行時：數學字型，或有 =、≤ 等符號而沒有普通單字 | `markup.py` 的 `is_formula` |
+| 公式 | 只有一行時：數學字型，或有 =、≤ 等符號而沒有普通單字。緊貼著運算符號的名稱，以及 where、for、if、and 不算普通單字 | `markup.py` 的 `is_formula` |
 | 只有編號或符號 | 例如單獨一個「1.」或「•」 | `analyze.py` 的 `_text_block` |
-| 只有編號、代號或符號 | 例如 RW、GPIO25、PA2/TX/SCK、rxd | `markup.py` 的 `has_words` |
+| 只有編號、代號或符號 | 例如 RW、GPIO25、PA2/TX/SCK、rxd，或單獨一個等寬大寫字，例如 YIELD | `markup.py` 的 `has_words` |
 | 商標或版權標示 | 例如 © 開頭的短行 | `markup.py` 的 `is_notice` |
 | 指令的寫法 | 有待填的位置，例如 `git clone <address>` | `markup.py` 的 `is_syntax` |
 | 不是原文的語言 | 比較中文字和英文單字的數量 | `analyze.py` 的 `_text_block` |
@@ -164,7 +164,7 @@ flowchart TD
 | 譯文混入了給模型的說明 | 把我們問它的話也抄進來 |
 | 譯文的格式標記不完整 | 粗體或連結的記號少了或多了 |
 | 譯文的格式標記順序錯誤 | 記號都在，但是前後顛倒 |
-| 譯文少了 … | 原文的數字、代號或大寫名稱不見了 |
+| 譯文少了 … | 原文的數字、代號、大寫名稱，或數字後面的單位（0 V 的 V）不見了 |
 | 譯文多了數字 … | 出現原文沒有的數字 |
 | 譯文的金額不對 | 例如 2.5 billion 沒有寫成 2.5 十億，或 NT$ 變成美元 |
 | 只翻譯了一部分 | 連續四個以上的英文單字和原文一樣 |
@@ -182,4 +182,4 @@ flowchart TD
 
 `tests/test_flow.py` 會發現判斷規則的程式有變動。這時請看完上面的圖和表，把過時的地方改掉，再把下面這一行換成測試顯示的新值。
 
-<!-- rules: c9a83a3564f2de18 -->
+<!-- rules: 449e02fd45072757 -->
