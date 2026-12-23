@@ -135,15 +135,21 @@ def make_lines(glyphs: list[Glyph], borders: Sequence[Box] = ()) -> list[Line]:
     rows: list[tuple[float, float, list[Glyph]]] = []
     for glyph in sorted(glyphs, key=lambda g: (g.origin[1], g.bbox[0])):
         found = None
-        for y, size, row in rows[-6:]:
+        for number, (y, size, row) in enumerate(rows[-6:], max(len(rows) - 6, 0)):
             shift = abs(y - glyph.origin[1])
             small = glyph.size < 0.85 * size and shift < 0.55 * size  # sub- or superscript
             if shift <= 0.12 * max(size, glyph.size) or (small and glyph.text.strip()):
                 new = replace(glyph, rise=y - glyph.origin[1]) if small else glyph
+                lowered = small and glyph.origin[1] - y > 0.12 * size
+                if lowered and not _has_room(glyph, row, size):
+                    continue  # it stands above a letter of the next line, or in another column
                 if not found or follows(glyph.bbox[0], row, size):  # not one of another column
-                    found = row, new
+                    found = number, new
         if found:
-            found[0].append(found[1])
+            y, size, row = rows[found[0]]
+            row.append(found[1])
+            if glyph.text.strip():  # the row can begin with a small bullet
+                rows[found[0]] = y, max(size, glyph.size), row
         else:
             rows.append((glyph.origin[1], glyph.size, [glyph]))
     add_superscripts(rows)
@@ -184,10 +190,12 @@ def add_superscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
                 if base - y > 2 * largest[number] + 20:
                     break  # the rows are sorted by height
                 continue
-            if largest[number] >= 0.85 * size or base - y < 0.12 * size:
+            if base - y < 0.12 * size:
                 continue
             ink = [g.bbox for g in line if g.text.strip()]
             for group in _groups(row, 0.25 * size):
+                if max(g.size for g in group) >= 0.95 * size:
+                    continue
                 start, end = group[0].bbox[0], group[-1].bbox[2]
                 # Longer ones are lines of small text next to something large
                 text = "".join(g.text for g in group)
@@ -206,21 +214,31 @@ def add_superscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
 
 
 def add_subscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
-    """Lower letters as large as their line are in rows of their own, too."""
-    for number, (y, size, row) in enumerate(rows):
+    """Lower letters that were not sorted into their line are in rows of their own, too."""
+    for number, (y, _, row) in enumerate(rows):
         for base, line_size, line in rows[max(0, number - 6) : number]:
-            if not 0.12 * size < y - base <= 0.35 * size or abs(size - line_size) > 0.15 * size:
+            if not 0.12 * line_size < y - base <= 0.35 * line_size:
                 continue
-            for group in _groups(row, 0.25 * size):
-                if len(group) <= SUBSCRIPT and follows(group[0].bbox[0], line, size):
+            for group in _groups(row, 0.25 * line_size):
+                if group[0].size > 1.15 * line_size or len(group) > SUBSCRIPT:
+                    continue
+                if follows(group[0].bbox[0], line, line_size):
                     for glyph in group:
                         row.remove(glyph)
                         line.append(replace(glyph, rise=base - glyph.origin[1]))
 
 
+def _has_room(glyph: Glyph, row: list[Glyph], size: float) -> bool:
+    """Whether a small letter stands close behind another one, and not under one."""
+    x0, _, x1, _ = glyph.bbox
+    ink = [g.bbox for g in row if g.text.strip()]
+    near = any(-0.3 * size < x0 - box[2] < 0.5 * size for box in ink)
+    return near and not any(box[0] < (x0 + x1) / 2 < box[2] for box in ink)
+
+
 def follows(x: float, row: list[Glyph], size: float) -> bool:
-    """Whether something at ``x`` touches the end of a letter in the row."""
-    return any(abs(x - g.bbox[2]) < 0.12 * size for g in row if g.text.strip())
+    """Whether something at ``x`` touches the end of a letter in the row, maybe a slanted one."""
+    return any(-0.2 * size < x - g.bbox[2] < 0.12 * size for g in row if g.text.strip())
 
 
 def _groups(row: list[Glyph], gap: float) -> list[list[Glyph]]:
@@ -264,14 +282,15 @@ def find_gutters(rows: list[list[Glyph]]) -> list[float]:
         near = 3 * statistics.median(sizes[n] for n in beside)
         ending = {n for n, (_, right) in extents.items() if x - near < right < x}
         starting = {n for n, (left, _) in extents.items() if x < left < x + near}
-        if min(len(ending), len(starting)) >= 8:
+        open_rows = len(beside)
+        if min(len(ending), len(starting)) + open_rows >= 6:
             beside |= ending | starting
         crossing = sum(
             n not in beside and extents[n][0] < x < extents[n][1]
             for n in range(min(beside), max(beside) + 1)
             if n in extents
         )
-        if len(beside) >= max(8, 3 * crossing):
+        if len(beside) >= max(8, (3 if open_rows >= 8 else 10) * crossing):
             found.append(x)
         gaps = [g for g in gaps if not g[1] <= x <= g[2]]
     return found
