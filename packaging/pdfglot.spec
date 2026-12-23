@@ -40,6 +40,7 @@ analysis = Analysis(
     ["start.py"],
     pathex=[str(Path(SPECPATH).parent / name) for name in ("src", "desktop")],
     datas=collect_data_files("pdfglot") + collect_data_files("pdfglot_desktop"),
+    hiddenimports=["PIL._tkinter_finder"],  # Pillow looks for it only on Linux
     # readline is under the GPL, and a window has no use for it
     excludes=["pytest", "_pytest", "setuptools", "pip", "readline"],
 )

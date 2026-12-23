@@ -58,8 +58,45 @@ def main():
             if f:
                 return f
 
-    find(app.current_panel)._open()
+    box = find(app.current_panel)
+    box._open()
     shot("list")
+    if screen.MAC:
+        import ctypes
+
+        cg = ctypes.CDLL(
+            "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+        )
+
+        class P(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+        cg.CGEventCreateMouseEvent.restype = ctypes.c_void_p
+        cg.CGEventCreateMouseEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint32, P, ctypes.c_uint32]
+        cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+
+        def click(x, y):
+            for kind in (5, 1, 2):
+                cg.CGEventPost(0, cg.CGEventCreateMouseEvent(None, kind, P(x, y), 0))
+                end = time.monotonic() + 0.3
+                while time.monotonic() < end:
+                    app.root.update()
+                    time.sleep(0.01)
+
+        p = box.popup
+        print("popup", p and (p.winfo_ismapped(), p.winfo_geometry()), box.current, flush=True)
+        click(p.winfo_rootx() + 40, p.winfo_rooty() + p.winfo_height() - 20)
+        shot("clicked", 1)
+        box = find(app.current_panel)
+        print("after a click on the last row", box.popup, box.current, flush=True)
+        click(box.winfo_rootx() + 40, box.winfo_rooty() + 15)
+        shot("again", 1)
+        print("after a click on the box", box.popup, flush=True)
+        click(700, 500)
+        shot("elsewhere", 1)
+        print("after a click elsewhere", box.popup, flush=True)
+        if box.popup:
+            box._close()
     app.preferences.theme = "dark"
     app.build()
     shot("dark")
