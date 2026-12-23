@@ -172,7 +172,8 @@ class _Walker:
                 if points and op != "n":
                     box = bounds(points)
                     source = Source(path, index, 0)
-                    self.shapes.append(Shape(box, op in FILLS, curved, state.paint, source))
+                    paint = state.paint if op in FILLS else self._outlined(state)
+                    self.shapes.append(Shape(box, op in FILLS, curved, paint, source))
                 points, curved = [], False
             elif op == "q":
                 stack.append(replace(state))

@@ -75,6 +75,7 @@ class Glyph:
     mono: bool = False
     bold: bool = False
     rise: float = 0  # above the line it belongs to, negative for a subscript
+    stack: Stack | None = None  # the small formula in a sentence that it is a part of
 
     @property
     def size(self) -> float:
@@ -91,6 +92,14 @@ class Shape:
     curved: bool
     paint: Paint
     source: Source
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class Stack:
+    """A small formula in a sentence whose parts stand above each other."""
+
+    box: Box
+    shapes: tuple[Shape, ...]  # such as the bar of a fraction
 
 
 @dataclass(frozen=True, eq=False)
@@ -139,6 +148,7 @@ class Span:
     # Backgrounds drawn behind this text only
     boxes: list[Shape] = field(default_factory=list)
     underline: Shape | None = None
+    stack: Stack | None = None
 
 
 @dataclass
@@ -196,7 +206,7 @@ class Block:
     spans: dict[str, Span] = field(default_factory=dict)
     base: Span | None = None
     names: dict[str, list[Span]] = field(default_factory=dict)  # each place with a subscript
-    underlines: list[Shape] = field(default_factory=list)  # all of them, to be drawn again
+    bars: list[Shape] = field(default_factory=list)  # under words or in formulas, drawn again
     size: float = 0
     pitch: float = 0
     cell: Box | None = None  # the table cell the text belongs to

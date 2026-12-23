@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .font import Fonts
-from .model import Block, Box, Glyph, Leader, Paint, Shape, Span
+from .model import Block, Box, Glyph, Leader, Paint, Shape, Span, Stack
 
 SIZES = (1.0, 0.95, 0.9, 0.85)
 NO_START = set("，。、；：？！）」』】》〉…‧·%,.;:?!)]}”’")
@@ -65,7 +65,7 @@ class _Unit:
     width: float
     before: float = 0  # padding of a background
     after: float = 0
-    glyph: Glyph | None = None
+    glyph: Glyph | None = None  # the first one of a small formula
 
 
 def place(block: Block, fonts: Fonts) -> Placed | None:
@@ -83,8 +83,35 @@ def place(block: Block, fonts: Fonts) -> Placed | None:
         pitch = block.pitch * (scale if len(lines) > len(block.lines) else 1)
         last = baseline + pitch * (len(lines) - 1)
         if len(lines) <= len(block.lines) or last + 0.2 * size <= bottom:
-            return _set(block, lines, left, baseline, pitch, size, scale)
+            room = max(bottom - 0.2 * size, block.lines[-1].baseline) - last
+            levels = _levels(lines, baseline, pitch, size, scale, room)
+            return _set(block, lines, left, levels, size, scale)
     return None
+
+
+def _levels(
+    lines: list[list[_Unit]],
+    baseline: float,
+    pitch: float,
+    size: float,
+    scale: float,
+    room: float,
+) -> list[float]:
+    """The baselines of the lines. Fractions need more distance, as far as there is room."""
+    above, below = [], []
+    for line in lines:
+        stacks = {id(u.span): u.span for u in line if u.span.stack}.values()
+        levels = [(s.stack.box, s.glyphs[0].origin[1] + s.glyphs[0].rise) for s in stacks]
+        above.append(max([0.85 * size, *((y - box[1]) * scale for box, y in levels)]))
+        below.append(max([0.15 * size, *((box[3] - y) * scale for box, y in levels)]))
+    more = [
+        max(0, down + up - max(pitch, size)) for down, up in zip(below, above[1:], strict=False)
+    ]
+    share = min(1, max(0, room) / sum(more)) if any(more) else 0
+    result = [baseline]
+    for extra in more:
+        result.append(result[-1] + pitch + extra * share)
+    return result
 
 
 def _place_title(block: Block, leader: Leader, fonts: Fonts) -> Placed | None:
@@ -101,7 +128,8 @@ def _place_title(block: Block, leader: Leader, fonts: Fonts) -> Placed | None:
     else:
         return None
     first = baseline - block.pitch * (len(lines) - 1)
-    placed = _set(block, lines, left, first, block.pitch, size, scale)
+    levels = [first + number * block.pitch for number in range(len(lines))]
+    placed = _set(block, lines, left, levels, size, scale)
     if leader.dots:
         gap = leader.dots[0].bbox[0] - block.lines[-1].box[2]
         gap = min(max(gap, 0.15 * size), size)
@@ -173,6 +201,9 @@ def _units(block: Block, fonts: Fonts, size: float, scale: float) -> list[_Unit]
 
 def _original(span: Span, scale: float) -> list[_Unit]:
     """Glyphs with the distances they had, joined if the text was spread over lines."""
+    if span.stack:
+        x0, _, x1, _ = span.stack.box
+        return [_Unit("x", span, (x1 - x0) * scale, glyph=span.glyphs[0])]
     units = []
     for i, glyph in enumerate(span.glyphs):
         width = glyph.bbox[2] - glyph.bbox[0]
@@ -254,20 +285,38 @@ def _baseline_over(block: Block, bar: Shape) -> float:
     return max(line.baseline for line in block.lines if line.baseline < bar.bbox[3])
 
 
+def _set_stack(
+    placed: Placed, span: Span, stack: Stack, x: float, baseline: float, scale: float
+) -> None:
+    """Draw a small formula again. All its parts keep their places in it."""
+    left, first = stack.box[0], span.glyphs[0]
+    level = first.origin[1] + first.rise  # the baseline of its line
+    for glyph in span.glyphs:
+        start = x + (glyph.origin[0] - left) * scale
+        placed.glyphs.append(GlyphItem(glyph, start, baseline - glyph.rise * scale, scale))
+    for shape in stack.shapes:
+        x0, x1 = (x + (v - left) * scale for v in shape.bbox[::2])
+        top, bottom = (baseline + (v - level) * scale for v in shape.bbox[1::2])
+        paint = shape.paint
+        if not shape.filled:  # a line has no height of its own, only a width
+            half = max(paint.line_width, 0.3) * scale / 2
+            top, bottom = top - half, bottom + half
+            fill = tuple((operator.lower(), values) for operator, values in paint.stroke)
+            paint = replace(paint, fill=fill, color_space=paint.stroke_space, render_mode=0)
+        placed.fills.append(FillItem((x0, top, x1, bottom), paint, 0))
+
+
 def _set(
     block: Block,
     lines: list[list[_Unit]],
     left: float,
-    baseline: float,
-    pitch: float,
+    levels: list[float],
     size: float,
     scale: float,
 ) -> Placed:
     placed = Placed(scale=scale)
     edge = begin_x = left
-    y = baseline
-    for number, line in enumerate(lines):
-        y = baseline + number * pitch
+    for number, (line, y) in enumerate(zip(lines, levels, strict=True)):
         x = left - (block.indent if number else 0)
         if block.centred:
             x = (block.space[0] + block.space[2] - _width(line)) / 2
@@ -279,7 +328,10 @@ def _set(
         for unit in line:
             start = x
             x += unit.before
-            if unit.glyph:
+            if unit.span.stack:
+                _set_stack(placed, unit.span, unit.span.stack, x, y, scale)
+                run = None
+            elif unit.glyph:
                 shift = unit.glyph.bbox[0] - unit.glyph.origin[0]
                 placed.glyphs.append(
                     GlyphItem(unit.glyph, x - shift * scale, y - unit.glyph.rise * scale, scale)
@@ -314,5 +366,5 @@ def _set(
             top, bottom = (y + (v - _baseline_over(block, shape)) * scale for v in shape.bbox[1::2])
             placed.fills.append(FillItem((x0, top, x1, bottom), shape.paint, 0))
         edge = max(edge, x)
-    placed.box = (begin_x, baseline - size, edge, y + 0.3 * size)
+    placed.box = (begin_x, levels[0] - size, edge, levels[-1] + 0.3 * size)
     return placed

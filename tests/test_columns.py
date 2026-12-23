@@ -104,7 +104,7 @@ def test_a_bar_over_a_name_is_no_underline(blocks):
     page = show("The pin is low while the board starts, and", 20, 100)
     page += show("RST/NMI has to be high after that.", 20, 90.5)
     page += f"20 98.4 {width('RST'):.2f} 0.5 re f\n"
-    assert not any(block.underlines for block in blocks(page))
+    assert not any(block.bars for block in blocks(page))
 
 
 def test_a_centred_title_stays_centred(make_pdf, tmp_path, server):
