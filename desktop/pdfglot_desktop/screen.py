@@ -74,6 +74,9 @@ if sys.platform == "win32":
     _user.GetDpiForWindow.argtypes = [wintypes.HWND]
     _user.GetAsyncKeyState.argtypes = [ctypes.c_int]
     _user.GetAsyncKeyState.restype = ctypes.c_short
+    _user.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    _user.MonitorFromWindow.restype = wintypes.HMONITOR
+    _user.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_void_p]
     _dwm = ctypes.WinDLL("dwmapi")
     _dwm.DwmSetWindowAttribute.argtypes = [
         wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
@@ -81,6 +84,13 @@ if sys.platform == "win32":
 
     PER_MONITOR_AWARE_V2 = -4
     ROOT, LEFT_BUTTON, DARK_TITLE, CORNERS, ROUND = 2, 1, 20, 33, 2
+    NEAREST = 2
+
+    class _Monitor(ctypes.Structure):
+        _fields_ = [
+            ("size", wintypes.DWORD), ("whole", wintypes.RECT), ("work", wintypes.RECT),
+            ("flags", wintypes.DWORD),
+        ]  # fmt: skip
 
     def be_scale_aware() -> None:
         """Without this, Windows enlarges a blurred picture of the window."""
@@ -95,6 +105,14 @@ if sys.platform == "win32":
     def scale_of(window: tk.Misc) -> float:
         """1.0 for 100 %, 1.25 for 125 %, for the monitor the window is on."""
         return (_user.GetDpiForWindow(_frame(window)) or 96) / 96
+
+    def room_of(window: tk.Misc) -> tuple[int, int]:
+        """The first and the last row of the monitor the window is on, without the taskbar."""
+        monitor = _Monitor(size=ctypes.sizeof(_Monitor))
+        _user.GetMonitorInfoW(
+            _user.MonitorFromWindow(_frame(window), NEAREST), ctypes.byref(monitor)
+        )
+        return monitor.work.top, monitor.work.bottom
 
     def is_dragging() -> bool:
         return bool(_user.GetAsyncKeyState(LEFT_BUTTON) & 0x8000)
@@ -125,6 +143,9 @@ else:
 
     def scale_of(window: tk.Misc) -> float:
         return max(1.0, window.winfo_fpixels("1i") / 96)
+
+    def room_of(window: tk.Misc) -> tuple[int, int]:
+        return 0, window.winfo_screenheight()
 
     def is_dragging() -> bool:
         return False

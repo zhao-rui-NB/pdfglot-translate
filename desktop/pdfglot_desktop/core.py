@@ -17,14 +17,14 @@ from queue import Empty, SimpleQueue
 
 from pdfglot.client import Client
 from pdfglot.model import PdfglotError
-from pdfglot.session import Session
+from pdfglot.session import Session, clear_work
 from pdfglot.translate import Settings, Translator
 
 from . import lmstudio
 from .messages import in_chinese
 
 SAVE_EVERY = 3.0  # seconds, while the model translates
-WITHOUT_DOCUMENT = ("open", "models", "download", "try")
+WITHOUT_DOCUMENT = ("open", "models", "download", "try", "clear")
 SAMPLE = "The supply voltage must not exceed 3.6 V."
 
 
@@ -89,6 +89,10 @@ class Core:
             self.session.save()
             self.session.close()
             self.session = None
+
+    def do_clear(self, keep: set[Path]) -> None:
+        """Delete saved work. It is done here so that a document just closed is saved before."""
+        self.send("cleared", *clear_work(self.folder, keep))
 
     def do_settings(self, settings: Settings) -> None:
         self.session.settings = settings

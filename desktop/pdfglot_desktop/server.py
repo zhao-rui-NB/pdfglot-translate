@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from time import strftime
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -26,6 +27,8 @@ class Server:
         self.key = ""
         self.models: list[str] = []
         self.connecting = True
+        self.refreshing = False  # the person asked for the models again
+        self.refreshed = ""  # when they came
         self.problem = ""  # why the server cannot be used
         self.starting = False  # the person asked for it
         self.arrived: float | None = None  # share of a model that is being downloaded
@@ -62,13 +65,31 @@ class Server:
             return "已連線，但是沒有載入模型"
         return f"模型已連線：{self.model or '請選擇模型'}"
 
+    def models_note(self) -> str:
+        """What the last question for the models has brought."""
+        if self.connecting or self.refreshing:
+            return "正在讀取模型清單"
+        if self.problem:
+            text = f"讀不到模型清單：{self.problem}"
+        elif self.models:
+            text = f"找到 {len(self.models)} 個模型"
+        else:
+            text = "已經連上，但是伺服器沒有模型"
+        return f"{text}（{self.refreshed} 更新）" if self.refreshed else text
+
     # ------------------------------------------------------------ connection
 
     def check(self) -> None:
         """Ask for the models, after a setting has changed."""
-        self.models, self.connecting, self.problem = [], True, ""
+        self.models, self.connecting, self.problem, self.refreshed = [], True, "", ""
         self.answer = self.answer_problem = ""
         self.trying = False
+        self._ask()
+        self.app.server_changed()
+
+    def refresh(self) -> None:
+        """Ask for the models because the person wants to. The old ones stay until then."""
+        self.refreshing = True
         self._ask()
         self.app.server_changed()
 
@@ -94,6 +115,8 @@ class Server:
         before = self.models
         self.models, self.connecting, self.problem = models, False, problem or ""
         self.starting = self.starting and bool(problem)
+        if self.refreshing:
+            self.refreshing, self.refreshed = False, strftime("%H:%M:%S")
         if len(models) > 1 and RECOMMENDED.name in models and not self.preferences.model:
             self.app.set_preference("model", RECOMMENDED.name)
         self.app.server_changed(models != before)

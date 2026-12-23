@@ -28,6 +28,8 @@ from .model import Block, Box, PdfglotError
 from .translate import Settings, Translator, split_spans
 
 NOT_YET = "還沒翻譯"
+# Files that a session writes: the work, half of it, and what could not be read
+WORK = re.compile(r"[0-9a-f]{20}\.[\w-]+\.[\w-]+\.(json|new|damaged\.json)")
 KEPT_PAGES = 30  # recognised pages in memory, each takes a few MB
 
 
@@ -88,6 +90,28 @@ class _Page:
     blocks: dict[str, Block]
     parts: set[str]
     placed: dict[str, Placed] = field(default_factory=dict)
+
+
+def saved_work(folder: Path) -> list[Path]:
+    """All files with work in the folder. Other files there are none of our business."""
+    if not folder.is_dir():
+        return []
+    return sorted(path for path in folder.iterdir() if WORK.fullmatch(path.name))
+
+
+def clear_work(folder: Path, keep: Iterable[Path] = ()) -> tuple[int, int]:
+    """Delete saved work, but not that of open documents. Return how many went and stayed."""
+    open_ones = {path.stem for path in keep}
+    gone = stayed = 0
+    for path in saved_work(folder):
+        if path.stem in open_ones:
+            continue
+        try:
+            path.unlink()
+            gone += 1
+        except OSError:
+            stayed += 1
+    return gone, stayed
 
 
 class Session:

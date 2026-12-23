@@ -31,6 +31,7 @@ class Preferences:
     editor: bool = True  # whether the right column is open
     url: str = Settings.url
     model: str = ""  # empty: the only one that is loaded
+    workers: int = 0  # texts to translate at the same time, 0: as many as the server takes
     source: str = "en"  # languages, see pdfglot.languages
     target: str = "zh-TW"
     glossary: str = ""
@@ -61,3 +62,7 @@ class Preferences:
     def opened(self, path: Path) -> None:
         name = str(path)
         self.recent = [name, *(old for old in self.recent if old != name)][:8]
+
+    def forget_opened(self) -> None:
+        """Whoever has opened files is not new, so the guide must not come back."""
+        self.recent, self.guided = [], self.guided or bool(self.recent)

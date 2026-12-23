@@ -87,6 +87,57 @@ def test_the_recommended_model_is_chosen_from_several(studio, app):
     assert app.server.model == "other"  # the choice of the person counts
 
 
+def test_refreshing_the_models(studio, app):
+    app.server.check()
+    wait(app, lambda: app.server.connected)
+    app.toggle_panel("translation")
+    studio["models"] = [f"model {number}" for number in range(40)]  # loaded in the meantime
+    for refresh in (app.guide._refresh_models, app.current_panel._refresh_models):
+        app.server.refreshed = ""
+        refresh()
+        assert app.server.models_note() == "正在讀取模型清單"
+        wait(app, lambda: app.server.refreshed)
+        assert "找到 40 個模型" in app.current_panel.models_note["text"]
+    app.server.set_model("model 7")
+    wait(app, lambda: app.server.models)
+    app.current_panel._try_out()
+    wait(app, lambda: app.server.answer)
+    assert app.server.answer in app.current_panel.test_note["text"]
+
+
+def test_a_refresh_without_a_server_says_so(app):
+    app.toggle_panel("translation")
+    app.server.set_url("http://127.0.0.1:9/v1")
+    app.server.refresh()
+    wait(app, lambda: app.server.refreshed)
+    assert "讀不到模型清單" in app.current_panel.models_note["text"]
+
+
+@pytest.mark.parametrize("room", [(0, 300), (-600, 300)])
+def test_a_long_list_stays_on_the_screen(app, monkeypatch, room):
+    """The box is near the lower end, so the list is short or opens above."""
+    app.toggle_panel("translation")
+    app.server.on_models(app.tab, app.server.url, [f"model {n}" for n in range(40)], None)
+    app.root.update()
+    box = next(
+        w for w in app.current_panel.inside.winfo_children() if len(getattr(w, "choices", ())) == 40
+    )
+    top = box.winfo_rooty()
+    first, last = (
+        top + room[0] - (200 if room[0] == 0 else 0),
+        top + box.winfo_height() + room[1] - 100,
+    )
+    monkeypatch.setattr("pdfglot_desktop.screen.room_of", lambda window: (first, last))
+    box.press()
+    app.root.update()
+    rows = box.popup.winfo_children()[0]
+    start = box.popup.winfo_rooty()
+    assert first <= start and start + box.popup.winfo_height() <= last
+    rows.on_wheel(100)
+    assert rows.top == rows._limit() > 0  # down to the last model
+    box._close()
+
+
 def test_a_key_stays_with_its_server(app):
     app.server.set_url("http://127.0.0.1:9/v1")
     app.server.set_key("secret")
