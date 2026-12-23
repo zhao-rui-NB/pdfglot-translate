@@ -170,7 +170,8 @@ def make_lines(glyphs: list[Glyph], borders: Sequence[Box] = ()) -> list[Line]:
         found = None
         for number, (y, size, row) in enumerate(rows[-6:], max(len(rows) - 6, 0)):
             shift = abs(y - glyph.origin[1])
-            small = glyph.size < 0.85 * size and shift < 0.55 * size  # sub- or superscript
+            # Sub- or superscript. Next to a large first letter of a chapter there is only text
+            small = 0.3 * size < glyph.size < 0.85 * size and shift < 0.55 * size
             if shift <= 0.12 * max(size, glyph.size) or (small and glyph.text.strip()):
                 new = replace(glyph, rise=y - glyph.origin[1]) if small else glyph
                 lowered = small and glyph.origin[1] - y > 0.12 * size
@@ -501,6 +502,11 @@ def runs_on(last: Line, line: Line) -> bool:
     word = last.text.split()[-1]
     open_end = word[-1] in ",-\u2010\u00ad" or SENTENCE.fullmatch(word)
     return bool(open_end or (line.text[0].islower() and word[-1] not in ".:;!?"))
+
+
+def begins_sentence(last: Line, line: Line) -> bool:
+    """Whether a line seems to begin a sentence, and not to go on with a name as "Serial Number"."""
+    return bool(re.match(r"[A-Z][a-z]+ [a-z]", line.text)) and not last.text.split()[-1].istitle()
 
 
 def end_with_next_word(last: Line, line: Line) -> float:

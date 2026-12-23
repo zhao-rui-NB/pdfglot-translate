@@ -19,6 +19,7 @@ from .languages import HAN, LANGUAGES, Language, has_han, is_han
 from .lines import (
     MARKER,
     all_bold,
+    begins_sentence,
     content_start,
     drawn_bullets,
     end_with_next_word,
@@ -555,7 +556,11 @@ class _Page:
     def _continues(self, group: list[Line], line: Line, ratio: float, lines: list[Line]) -> bool:
         last, first = group[-1], group[0]
         ended = re.search(r"[.:;!?]$", last.text)
-        most = 1.9 if runs_on(last, line) else (1.08 if ended else 1.13) * ratio
+        most = 1.08 * ratio if ended else 1.13 * ratio
+        if runs_on(last, line):
+            most = 1.9
+        elif not ended and len(last.text.split()) >= 10 and not begins_sentence(last, line):
+            most = 1.25 * ratio  # a line with a subscript can stand a little lower
         if is_han(last.text[-1]):
             # Chinese sentences go on without a sign, but only after a full line
             column = [x.box[2] for x in lines if x.box[0] < last.box[2] and x.box[2] > last.box[0]]
