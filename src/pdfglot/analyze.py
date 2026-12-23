@@ -522,10 +522,14 @@ class _Page:
         """
         normal = self.pitch(lines)
         ratios = {x.size: self.pitch_of_text(lines, x.size) or normal for x in lines}
+        widths = [x.box[2] - x.box[0] for x in lines if x.box[2] - x.box[0] > LONG * x.size]
+        usual = statistics.median(widths or [0])
         groups: list[list[Line]] = []
         for line in lines:
-            ratio = ratios[line.size]
             for group in reversed(groups):
+                last = group[-1]
+                running = last.box[2] - last.box[0] > max(LONG * last.size, 2 / 3 * usual)
+                ratio = ratios[line.size] if running else normal
                 if self._continues(group, line, ratio, lines):
                     if is_new_line(group[-1], line, *(edges or self._edges(group[-1], lines))):
                         continue  # the author started a new line here
@@ -584,6 +588,8 @@ class _Page:
         ]
         if line.box[2] > min(beside, default=line.box[2]) + line.size:
             return False  # it runs below the next column, so it is not a part of this one
+        if all(re.match(r"\d[\dxX]* ?[:=] ", x.text) for x in (first, line)):
+            return False  # the values of a bit, as "0: Off" and "1: On"
         labels = [self._label_of(x, lines) for x in (last, line)]
         if all(labels) and abs(labels[0].box[0] - labels[1].box[0]) < 0.3 * line.size:
             return False

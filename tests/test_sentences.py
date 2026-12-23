@@ -171,6 +171,11 @@ def test_each_label_has_its_own_text(blocks):
     assert "Code of the product" in found and "Number of the lot" in found
 
 
+def test_the_values_of_a_bit_stay_in_lines_of_their_own(blocks):
+    page = show("0: No error has occurred", 20, 150) + show("1: An error has occurred", 20, 139)
+    assert sources(blocks(page)) == ["0: No error has occurred", "1: An error has occurred"]
+
+
 def test_a_text_below_the_next_column_is_another_one(blocks):
     page = show("Overcharge voltage", 20, 150) + show("0.1 V to 0.4 V", 120, 150)
     page += show("The overcharge voltage can be chosen in steps of 50 mV.", 24, 139)
@@ -211,6 +216,14 @@ def test_a_lost_unit_is_a_problem():
     assert find_problem(source, "0 電池充電功能")
     assert not find_problem(source, "0 V 電池充電功能")
     assert not find_problem("From 0 V to 5 V only", "僅限 0 至 5 V")
+    for answer in (
+        "負載電流為 50 μA。",
+        "負載電流為50 µA。",
+        "負載電流為 50μA。",
+        "負載電流為 50 微安。",
+    ):
+        assert not find_problem("The load current is 50 μA.", answer)
+    assert find_problem("The load current is 50 μA.", "負載電流為 50。")
 
 
 def test_instruction_names_stay(blocks):

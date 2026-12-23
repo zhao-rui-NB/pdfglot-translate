@@ -174,14 +174,15 @@ def fixed_parts(text: str) -> list[str]:
 
 def contains(text: str, part: str) -> bool:
     """Whether a name or value is in the text. "3.3V" may be written "3.3 V"."""
+    part, text = part.replace("µ", "μ"), text.replace("µ", "μ")  # two signs that look the same
     if VOLTS.fullmatch(part):
         number, unit = part.split(" ")
         if re.search(rf"(?<![\w.]){re.escape(number)}\s?[至到~～–、/-]\s?[\d.]+\s?{unit}", text):
             return True  # "0 V to 5 V" as "0 至 5 V"
         part = number + unit
     pattern = re.escape(part)
-    if re.fullmatch(r"[\d.]+[A-Za-z]+", part):
-        pattern = re.sub(r"(?<=\d)(?=[A-Za-z])", r"\\s?", part.replace(".", r"\."))
+    if re.fullmatch(r"[\d.]+[A-Za-zµμ]+", part):
+        pattern = re.sub(r"(?<=\d)(?=[A-Za-zµμ])", r"\\s?", part.replace(".", r"\."))
     if UNITS.fullmatch(part):  # "50ms" may become "50 毫秒"
         number = re.escape(re.match(r"[\d.]+", part)[0])
         if re.search(rf"(?<![\w.]){number}\s?(?=[毫微奈公千兆秒赫伏安瓦位字比])", text):
