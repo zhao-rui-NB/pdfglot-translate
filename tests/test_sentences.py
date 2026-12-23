@@ -1,5 +1,7 @@
 """Which letters belong to a sentence, and which lines to a paragraph."""
 
+from dataclasses import replace
+
 import pikepdf
 import pytest
 from pikepdf import Array, Dictionary, Name
@@ -9,6 +11,7 @@ from pdfglot.document import Document
 from pdfglot.languages import LANGUAGES
 from pdfglot.markup import is_formula
 from pdfglot.pipeline import translate
+from pdfglot.writer import _runs
 from test_columns import show, width
 
 
@@ -225,6 +228,15 @@ def test_instruction_names_stay(blocks):
     kept = {b.source: b.keep for b in blocks(page, mono)}
     assert any("Gives" in source and not keep for source, keep in kept.items())
     assert not any("YIELD" in source and not keep for source, keep in kept.items())
+
+
+def test_kept_letters_of_one_instruction_can_go_to_two_lines(make_pdf):
+    """They were all drawn on the line of the first one."""
+    with Document(make_pdf(show("ABAB", 20, 150))) as document:
+        glyphs = document.recognise(1, LANGUAGES["en"]).blocks[0].lines[0].glyphs
+    low = [replace(g, matrix=(*g.matrix[:5], g.matrix[5] - 12)) for g in glyphs[2:]]
+    assert [len(run) for run in _runs([*glyphs[:2], *low])] == [2, 2]
+    assert [len(run) for run in _runs(glyphs)] == [4]
 
 
 def test_pages_with_an_empty_entry_can_be_saved(make_pdf, server, tmp_path):
