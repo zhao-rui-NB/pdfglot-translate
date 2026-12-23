@@ -9,10 +9,9 @@ from unicodedata import combining
 from .font import can_draw
 from .geometry import centre_in
 from .languages import HAN, has_han, is_han
-from .lines import PRIVATE, SENTENCE, is_raised
+from .lines import ADDRESS, PRIVATE, SENTENCE, is_raised, is_under
 from .model import STRESSED, Block, Glyph, Line, Link, Shape, Span
 
-ADDRESS = re.compile(r"(?:https?://|www\.)\S+|\S+@\S+\.\w+")
 # A name such as SIGNED or FIFO_EN, also with small letters elsewhere in the text
 NAME = re.compile(r"[A-Z][A-Z0-9_]*[A-Z0-9]")
 
@@ -145,15 +144,32 @@ def is_syntax(text: str) -> bool:
 
 
 def make_markup(
-    block: Block, pieces: list[tuple[str, Glyph | None]], chips: list[Shape], links: list[Link]
+    block: Block,
+    pieces: list[tuple[str, Glyph | None]],
+    chips: list[Shape],
+    underlines: list[Shape],
+    links: list[Link],
 ) -> None:
     """Turn styled text into plain text with short tags that a model can keep."""
 
     fixed = fixed_parts(pieces)
+    drawn = [
+        [bar for bar in underlines if glyph and text.strip() and is_under(bar, glyph)]
+        for text, glyph in pieces
+    ]
+    block.underlines = list(dict.fromkeys(bar for bars in drawn for bar in bars))
 
     def look(index: int, text: str, glyph: Glyph) -> tuple:
         if index in fixed:
-            return True, False, "", False, None, fixed[index]  # in one piece, whatever its styles
+            return (
+                True,
+                False,
+                "",
+                False,
+                None,
+                False,
+                fixed[index],
+            )  # in one piece, whatever its styles
         chip = next((c for c in chips if centre_in(glyph.bbox, c.bbox)), None)
         link = next((x for x in links if centre_in(glyph.bbox, x.bbox)), None)
         colour = str(glyph.paint.fill)
@@ -161,7 +177,7 @@ def make_markup(
         target = str(link.annotation.get("/A") or link.annotation.get("/Dest")) if link else None
         # Signs without a meaning cannot be written with another font
         original = glyph.mono or bool(re.match(f"[{PRIVATE}]", text))
-        return original, glyph.bold, colour, chip is not None, target, None
+        return original, glyph.bold, colour, chip is not None, target, bool(drawn[index]), None
 
     runs: list[tuple[tuple, list[tuple[str, Glyph | None]]]] = []
     for index, (text, glyph) in enumerate(pieces):
@@ -201,6 +217,7 @@ def make_markup(
         if key != normal and mixed and NAME.fullmatch(text) and text.lower() not in STRESSED:
             protected = True  # bold or coloured, so it is a field or register, not a word
         span = Span(ink, text, protected, key[1], ink[0].paint, link)
+        span.underline = next((b for b in block.underlines if is_under(b, ink[0])), None)
         span.boxes = [c for c in chips if any(centre_in(g.bbox, c.bbox) for g in ink)]
         first = first or span
         if key == normal or (not protected and not re.search(r"\w", text)):

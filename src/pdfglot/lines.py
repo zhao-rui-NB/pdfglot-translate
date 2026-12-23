@@ -6,15 +6,16 @@ import re
 import statistics
 from bisect import bisect_right
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import replace
 from itertools import pairwise, takewhile
 
 from .geometry import centre_in, union
 from .languages import is_han
-from .model import Box, Glyph, Line
+from .model import Box, Glyph, Line, Shape
 
 PRIVATE = r"\uf000-\uf0ff"  # signs of fonts such as Wingdings, which have no meaning as text
-BULLETS = rf"\-•◦▪‣●○■–∙·①-⑳❶-❿◆◇★✧{PRIVATE}"
+BULLETS = rf"\-•◦▪‣●⚫⬤○■–∙·①-⑳❶-❿◆◇★✧{PRIVATE}"
 MARKER = re.compile(
     rf"(\(?(?:\d{{1,2}}|[a-zA-Z]|[ivx]{{1,4}})[.)]|\[\d{{1,2}}\]|[{BULLETS}])(?=\s|$)|\*{{1,3}}(?=[^\s*])"
 )
@@ -37,6 +38,8 @@ SYMBOLS = {
 }  # fmt: skip
 SUBSCRIPT = 8  # such as "standby"
 SUPERSCRIPT = 6  # letters, as in (1)(2)
+ADDRESS = re.compile(r"(?:https?://|www\.)\S+|\S+@\S+\.\w+")
+BESIDE_BORDER = 0.6  # width of a gap with a border in it, in letter sizes
 GUTTER = 0.8  # smallest gap between text columns, as a multiple of the font size
 
 
@@ -118,8 +121,11 @@ def make_line(glyphs: list[Glyph]) -> Line:
     )
 
 
-def make_lines(glyphs: list[Glyph]) -> list[Line]:
-    """Group glyphs by baseline and split at wide gaps such as columns."""
+def make_lines(glyphs: list[Glyph], borders: Sequence[Box] = ()) -> list[Line]:
+    """Group glyphs by baseline and split at wide gaps such as columns.
+
+    ``borders`` are upright lines on the page. No text goes on behind one of them.
+    """
     rows: list[tuple[float, float, list[Glyph]]] = []
     for glyph in sorted(glyphs, key=lambda g: (g.origin[1], g.bbox[0])):
         found = None
@@ -137,9 +143,10 @@ def make_lines(glyphs: list[Glyph]) -> list[Line]:
     add_superscripts(rows)
     add_subscripts(rows)
 
-    gutters = find_gutters([row for _, _, row in rows])
+    pieces = [part for _, _, row in rows for part in cut_at_borders(row, borders)]
+    gutters, stretched = find_gutters(pieces), find_stretched(pieces)
     lines = []
-    for _, _, row in rows:
+    for number, row in enumerate(pieces):
         parts: list[list[Glyph]] = [[]]
         last = None
         for glyph in sorted(row, key=lambda g: g.bbox[0]):
@@ -150,7 +157,9 @@ def make_lines(glyphs: list[Glyph]) -> list[Line]:
                         wide *= 6
                     gap = glyph.bbox[0] - last.bbox[2]
                     between = any(last.bbox[2] <= x <= glyph.bbox[0] for x in gutters)
-                    if gap > wide or (between and gap > GUTTER * glyph.size):
+                    if number not in stretched and (
+                        gap > wide or (between and gap > GUTTER * glyph.size)
+                    ):
                         text = "".join(g.text for g in parts[-1]).strip()
                         if not (MARKER.fullmatch(text) and gap < 5 * glyph.size):
                             parts.append([])
@@ -175,9 +184,14 @@ def add_superscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
             for group in _groups(row, 0.25 * size):
                 start, end = group[0].bbox[0], group[-1].bbox[2]
                 # Longer ones are lines of small text next to something large
+                text = "".join(g.text for g in group)
+                note = MARKER.fullmatch(text) and ink  # as (1) before the text of a footnote
                 if (
                     len(group) <= SUPERSCRIPT
-                    and any(-0.35 * size < start - box[2] < 0.3 * size for box in ink)
+                    and (
+                        any(-0.35 * size < start - box[2] < 0.3 * size for box in ink)
+                        or (note and 0 < min(box[0] for box in ink) - end < 1.5 * size)
+                    )
                     and not any(start < (box[0] + box[2]) / 2 < end for box in ink)
                 ):
                     for glyph in group:
@@ -252,6 +266,56 @@ def find_gutters(rows: list[list[Glyph]]) -> list[float]:
     return found
 
 
+def cut_at_borders(row: list[Glyph], borders: Sequence[Box]) -> list[list[Glyph]]:
+    """Split a row where an upright line stands between two words.
+
+    Lines of a chart also run through its labels, so the gap has to be wider than a space.
+    """
+    row = sorted(row, key=lambda g: g.bbox[0])
+    ink = [g for g in row if g.text.strip()]
+    if not ink:
+        return [row]
+    y = statistics.median(g.origin[1] for g in ink)
+    near = [(x0 + x1) / 2 for x0, top, x1, bottom in borders if top < y < bottom]
+    parts: list[list[Glyph]] = [[]]
+    last = None
+    for glyph in row:
+        if glyph.text.strip():
+            wide = last and glyph.bbox[0] - last.bbox[2] > BESIDE_BORDER * glyph.size
+            if wide and any(last.bbox[2] - 1 <= x <= glyph.bbox[0] + 1 for x in near):
+                parts.append([])
+            last = glyph
+        parts[-1].append(glyph)
+    return parts
+
+
+def find_stretched(rows: list[list[Glyph]]) -> set[int]:
+    """Rows of justified text with few words, so that the spaces between them are very wide.
+
+    Such a row starts and ends exactly like the full lines right above and below it.
+    """
+    found, shapes = set(), []
+    for number, row in enumerate(rows):
+        ink = sorted((g for g in row if g.text.strip()), key=lambda g: g.bbox[0])
+        if ink:
+            size = ink[0].size
+            gaps = [(b.bbox[0] - a.bbox[2]) / size for a, b in pairwise(ink)]
+            spaces = [gap for gap in gaps if gap > 0.2] or [0]
+            shape = ink[0].bbox[0], ink[-1].bbox[2], ink[0].origin[1], size
+            shapes.append((number, *shape, max(spaces), min(spaces)))
+    for number, left, right, y, size, widest, narrowest in shapes:
+        if not 1.8 < widest < 8 or narrowest < 0.6 * widest:  # between columns only one is wide
+            continue
+        full = [
+            other_y - y
+            for _, x0, x1, other_y, _, other, _ in shapes
+            if abs(x0 - left) < 1 and abs(x1 - right) < 1 and other <= 1.8
+        ]
+        if any(-1.6 * size < d < 0 for d in full) and any(0 < d < 1.6 * size for d in full):
+            found.add(number)
+    return found
+
+
 def drawn_bullets(glyphs: list[Glyph]) -> list[Glyph]:
     """Old programs draw a list marker as a full stop, much larger than the text after it."""
     result = []
@@ -270,6 +334,8 @@ def drawn_bullets(glyphs: list[Glyph]) -> list[Glyph]:
 
 
 def marker_length(text: str, bold: bool) -> int:
+    if re.fullmatch(r"([-–•*]) .+ \1", text):
+        return 0  # decoration on both sides of a title
     match = MARKER.match(text) or (HEADING_NUMBER.match(text) if bold else None)
     return match.end() if match else 0
 
@@ -324,9 +390,74 @@ def end_with_next_word(last: Line, line: Line) -> float:
 
 def is_new_line(last: Line, line: Line, longest: float, limit: float) -> bool:
     """Whether the author started a new line although the first word had space before."""
+    word = last.text.split()[-1]
+    if ADDRESS.fullmatch(line.text) and (
+        ADDRESS.fullmatch(last.text)
+        or ("@" in line.text and not (word[-1] in ":,;(" or SENTENCE.fullmatch(word)))
+    ):
+        return True
+    if last.text.endswith(":") and line.text.endswith(":") and not line.text[0].islower():
+        return True  # one label below the other
     needed = end_with_next_word(last, line)
     if needed + 2 * line.size < longest:
         return True
     # The space may end before the cell does, so look at the text as well
     ended = re.search(r"[.:;!?。：；！？]$", last.text) and not line.text[0].islower()
     return needed < limit and bool(ended or re.match(r"\w+ ?[=:] ", line.text))
+
+
+def is_under(shape: Shape, glyph: Glyph) -> bool:
+    """Whether a thin line is where a letter would be underlined."""
+    x0, top, x1, bottom = shape.bbox
+    depth = (top + bottom) / 2 - glyph.origin[1]
+    return x0 - 1 < (glyph.bbox[0] + glyph.bbox[2]) / 2 < x1 + 1 and 0 < depth < 0.25 * glyph.size
+
+
+def find_underlines(shapes: list[Shape], lines: list[Line]) -> list[Shape]:
+    """Thin bars below whole words. A bar may consist of pieces, which can end inside a word.
+
+    Borders are longer than the words, and the bar over a name with an active-low signal
+    belongs to the line below it.
+    """
+    thin = [
+        shape
+        for shape in shapes
+        if shape.filled
+        and shape.bbox[3] - shape.bbox[1] <= 2
+        and shape.bbox[2] - shape.bbox[0] >= 2 * (shape.bbox[3] - shape.bbox[1])
+    ]
+    bars: list[list[Shape]] = []
+    for shape in sorted(thin, key=lambda s: (round(s.bbox[1]), s.bbox[0])):
+        last = bars[-1][-1].bbox if bars else (0, 0, 0, 0)
+        if abs(shape.bbox[1] - last[1]) < 0.5 and -1 < shape.bbox[0] - last[2] < 1:
+            bars[-1].append(shape)
+        else:
+            bars.append([shape])
+    found = []
+    for bar in bars:
+        x0, x1 = bar[0].bbox[0], bar[-1].bbox[2]
+        y = (bar[0].bbox[1] + bar[0].bbox[3]) / 2
+        depths = [((y - line.baseline) / line.size, line) for line in lines]
+        if any(0 < d < 0.25 and _fits_words(line, x0, x1, 0.3) for d, line in depths) and not any(
+            -1.2 < d < -0.6 and _fits_words(line, x0, x1, 0.15) for d, line in depths
+        ):
+            found += bar
+    return found
+
+
+def _fits_words(line: Line, x0: float, x1: float, near: float) -> bool:
+    """Whether words start and end at these places. ``near`` is a multiple of the size."""
+    near *= line.size
+    glyphs = sorted((g for g in line.glyphs if g.text.strip()), key=lambda g: g.bbox[0])
+    starts = ends = False
+    for before, glyph, after in zip([None, *glyphs], glyphs, [*glyphs[1:], None], strict=False):
+        first = not before or not (before.text + glyph.text).isalnum() or _apart(before, glyph)
+        last = not after or not (glyph.text + after.text).isalnum() or _apart(glyph, after)
+        starts |= first and abs(glyph.bbox[0] - x0) < near
+        # Often the space behind the last word has a line too
+        ends |= last and glyph.bbox[2] - near < x1 < glyph.bbox[2] + 3 * near
+    return starts and ends
+
+
+def _apart(left: Glyph, right: Glyph) -> bool:
+    return right.bbox[0] - left.bbox[2] > 0.15 * left.size

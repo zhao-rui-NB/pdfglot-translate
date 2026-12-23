@@ -147,6 +147,7 @@ class Document:
         pages = []
         for result in results:
             boxes = [b.box for b, _ in result.placed] + [p.box for _, p in result.placed]
+            boxes += [bar.bbox for b, _ in result.placed for bar in b.underlines]
             corner = self.plumber.pages[result.number - 1].cropbox[:2]
             pages.append((result.number - 1, boxes, corner))
         with TemporaryDirectory() as folder:
@@ -294,6 +295,7 @@ def put_translation(pdf: pikepdf.Pdf, page: pikepdf.Page, result: PageResult, fo
     boxes = {
         shape for block, _ in result.placed for span in block.spans.values() for shape in span.boxes
     }
+    boxes.update(bar for block, _ in result.placed for bar in block.underlines)
     remove(pdf, page, glyphs, boxes)
     canvas = Canvas(pdf, page, result.content)
     draw_placed(canvas, [placed for _, placed in result.placed], fonts)
