@@ -39,6 +39,8 @@ The desktop app is a package of its own in `desktop/`. Nothing in `src/` knows a
 | `core.py` | Second process that works on the PDF; commands and events are tuples |
 | `viewer.py` | The pages, original and translation side by side |
 | `render.py` | Thread that draws pages with PDFium |
+| `find.py` | Finds words in texts and on pages, whatever lines and letter forms they are set in |
+| `search.py` | The list of places that a search has found |
 | `sidebar.py`, `editor.py` | Columns on the left and on the right |
 | `widgets.py`, `look.py` | Own buttons, lists and fields; colours, fonts and icons |
 | `screen.py` | What differs between Windows, macOS and Linux: scale, fonts, shortcuts, dark mode |

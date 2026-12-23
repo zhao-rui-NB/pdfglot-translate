@@ -15,12 +15,24 @@ from math import ceil
 from pathlib import Path
 from time import perf_counter
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageChops, ImageStat, ImageTk
 
 from pdfglot.session import BlockView
 
-from .look import CHANGED, FAILED, KEPT, SELECTED, TRANSLATED, Look, mix
+from .find import Rect
+from .look import (
+    CHANGED,
+    FAILED,
+    FOUND,
+    FOUND_NOW,
+    KEPT,
+    SELECTED,
+    TRANSLATED,
+    Look,
+    mix,
+)
 from .render import Job, Renderer
+from .search import Hit
 from .widgets import ScrollBar
 
 ORIGINAL, TRANSLATION = "original", "translation"
@@ -79,6 +91,9 @@ class Viewer(tk.Frame):
         self.tiles: dict[tuple, ImageTk.PhotoImage] = {}
         self.shown: dict[tuple, tuple] = {}  # last tile at a place, until a new one is made
         self.tiler: str | None = None
+        self.query, self.hit = "", None  # words to mark, and the one place that matters now
+        self.found: dict[tuple, list[list[Rect]]] = {}  # places of the words on a page
+        self.to_reveal = False  # the page of the hit has to be read first
         self.over: tuple[int, str] | None = None
         self.tops: list[int] = []
         self.canvases: list[tk.Canvas] = []
@@ -240,6 +255,7 @@ class Viewer(tk.Frame):
     # ------------------------------------------------------------ moving around
 
     def on_wheel(self, steps: float) -> None:
+        self.to_reveal = False
         self._yview("scroll", str(round(steps * self.look.px(100))), "units")
 
     def on_side_wheel(self, steps: float) -> None:
@@ -303,16 +319,17 @@ class Viewer(tk.Frame):
         self.position.selected = number, name
         view = self._view(number, name)
         if reveal and view and self.tops:
-            y = self.tops[number - 1] + self.label
-            y += round((view.box[1] - self.frames[number - 1][1]) * self.scale)
-            top, height = self.canvas.canvasy(0), self.canvas.winfo_height()
-            if not top + self.label < y < top + 0.8 * height:
-                share = (y - 0.3 * height - self.tops[number - 1]) / (
-                    self.label + self._size(number)[1]
-                )
-                self._move_to(number, share)
+            self._reveal_down(number, view.box[1] - self.frames[number - 1][1])
             self._reveal_across(number, view)
         self.draw()
+
+    def _reveal_down(self, number: int, y: float) -> None:
+        """Scroll if a height on the page, in points, is not well inside the window."""
+        y = self.tops[number - 1] + self.label + round(y * self.scale)
+        top, height = self.canvas.canvasy(0), self.canvas.winfo_height()
+        if not top + self.label < y < top + 0.8 * height:
+            whole = self.label + self._size(number)[1]
+            self._move_to(number, (y - 0.3 * height - self.tops[number - 1]) / whole)
 
     def _reveal_across(self, number: int, view: BlockView) -> None:
         """Move sideways if the start of the block is not visible on any side."""
@@ -323,6 +340,66 @@ class Viewer(tk.Frame):
             if first <= x < first + 0.8 * width:
                 return
         self._xview("moveto", str(max(x - 0.2 * width, 0) / self.whole))
+
+    # ------------------------------------------------------------ words that were searched
+
+    def mark(self, query: str, hit: Hit | None, reveal: bool = False) -> None:
+        """Give words another colour on all pages, and go to one of the places."""
+        if query != self.query:
+            self.found.clear()
+        self.query, self.hit, self.to_reveal = query, hit, reveal and hit is not None
+        if self.to_reveal and self.tops and not self._reveal_hit():
+            if hit.page not in self.visible():
+                self.go_to(hit.page)
+        self.draw()
+
+    def _reveal_hit(self) -> bool:
+        """Return whether the place is known already."""
+        hit = self.hit
+        boxes = [box for box, now in self._marks(hit.page, hit.side) if now]
+        if not boxes:
+            return False
+        self.to_reveal = False
+        self._reveal_down(hit.page, boxes[0][1])
+        left = self._left(hit.page, hit.side) + boxes[0][0] * self.scale
+        right = left + (boxes[0][2] - boxes[0][0]) * self.scale
+        first, width = self.canvas.canvasx(0), self.canvas.winfo_width()
+        if not first <= left <= right <= first + width:
+            self._xview("moveto", str(max(left - 0.3 * width, 0) / self.whole))
+        return True
+
+    def _shown(self, number: int, side: str) -> tuple[str, int, int]:
+        """What is on this side: an untranslated page shows the original."""
+        page = self.pages.get(number)
+        if side == TRANSLATION and page and page.data:
+            return TRANSLATION, number, page.version
+        return ORIGINAL, number, 0
+
+    def _marks(self, number: int, side: str) -> list[tuple[Rect, bool]]:
+        """The boxes to colour on a page, and whether each belongs to the current place."""
+        shown = self._shown(number, side)
+        places = self.found.get(shown)
+        if not self.query or places is None:
+            return []
+        now = self._current(number, side, places) if shown[0] == side else []
+        marks = [(box, False) for place in places if place not in now for box in place]
+        return marks + [(box, True) for place in now for box in place]
+
+    def _current(self, number: int, side: str, places: list[list[Rect]]) -> list[list[Rect]]:
+        hit = self.hit
+        if not hit or (hit.page, hit.side) != (number, side):
+            return []
+        if side == TRANSLATION:  # it was counted in its block
+            view = self._view(number, hit.block)
+            if not view or not view.placed:
+                return []
+            left, top = self.frames[number - 1][:2]
+            x0, y0, x1, y1 = view.placed
+            block = x0 - left - 2, y0 - top - 2, x1 - left + 2, y1 - top + 2
+            places = [place for place in places if place and _is_in(place[0], block)]
+            if hit.index >= len(places):  # set in a way that cannot be read from the page
+                return [[block]]
+        return places[hit.index : hit.index + 1]
 
     # ------------------------------------------------------------ blocks
 
@@ -353,7 +430,7 @@ class Viewer(tk.Frame):
 
     def _press(self, event: tk.Event) -> None:
         event.widget.focus_set()
-        self.pulling = True
+        self.pulling, self.to_reveal = True, False
         self.held = event.x, event.y, self.canvas.canvasx(0), self.canvas.canvasy(0)
         self.dragged = False
 
@@ -391,6 +468,10 @@ class Viewer(tk.Frame):
         for canvas in self.canvases:
             canvas.delete("all")
         self.deadline, self.late = perf_counter() + BUDGET, False
+        self.marked: dict[tuple[int, str], list[tuple[Rect, bool]]] = {}
+        if self.query:
+            near = self.visible_near(self.canvas.winfo_height())
+            self.marked = {(n, side): self._marks(n, side) for n in near for side in self.sides}
         jobs, visible = [], self.visible()
         for number in visible:
             for canvas in self.canvases:
@@ -405,24 +486,26 @@ class Viewer(tk.Frame):
                         self._image(number, side, jobs)
         margin = 3 if small else 1
         near = range(min(visible) - margin, max(visible) + margin + 1)
-        for key in [key for key in self.images if key[1] not in near]:
-            del self.images[key]
+        for known in (self.images, self.found):
+            for key in [key for key in known if key[1] not in near]:
+                del known[key]
         self.renderer.want(jobs)
         self._make_tiles_later(5 if self.late else 30)
 
     def _image(self, number: int, side: str, jobs: list[Job]) -> tuple | None:
         """The key of the best image there is: the right one, or else the last one."""
-        page = self.pages.get(number)
-        translated = side == TRANSLATION and page and page.data
-        kind, version = (TRANSLATION, page.version) if translated else (ORIGINAL, 0)
-        key = kind, number, version, round(self.scale, 4), id(self.latest)  # of this viewer
+        shown = self._shown(number, side)
+        translated = shown[0] == TRANSLATION
+        source = self.pages[number].data if translated else self.source
+        index = 0 if translated else number - 1
+        if self.query and shown not in self.found:
+            key = *shown, self.query, id(self.latest)
+            jobs.append(Job(key, source, index, self.scale, self.query))
+        key = *shown, round(self.scale, 4), id(self.latest)  # of this viewer
         if key in self.images:
             self.latest[side, number] = key
             return key
-        jobs.append(
-            Job(key, page.data if translated else self.source, 0 if translated else number - 1,
-                self.scale)
-        )  # fmt: skip
+        jobs.append(Job(key, source, index, self.scale))
         old = self.latest.get((side, number))
         return old if old in self.images else None
 
@@ -441,15 +524,27 @@ class Viewer(tk.Frame):
 
     def _tile(self, number: int, side: str, image: tuple, at: tuple[int, int]) -> tuple:
         """The key of a tile, which is made if there is still time for it."""
-        key = image, round(self.scale, 4), at
+        marks = tuple(self._marks_at(number, side, at))
+        key = image, round(self.scale, 4), at, marks
         place = side, number, round(self.scale, 4), at
         if key not in self.tiles:
             if perf_counter() > self.deadline:
                 self.late = True
                 return self.shown.get(place, key)
-            self.tiles[key] = ImageTk.PhotoImage(self._cut(number, image, at), master=self)
+            picture = _coloured(self._cut(number, image, at), marks)
+            self.tiles[key] = ImageTk.PhotoImage(picture, master=self)
         self.shown[place] = key
         return key
+
+    def _marks_at(self, number: int, side: str, at: tuple[int, int]) -> Iterator[tuple]:
+        """The marks on a tile, in its pixels."""
+        for box, now in self.marked.get((number, side), ()):
+            a, b, c, d = (round(value * self.scale) for value in box)
+            x, y = at[0] * TILE[0], at[1] * TILE[1]
+            left, top = max(a - 1 - x, 0), max(b - y, 0)
+            right, bottom = min(c + 1 - x, TILE[0]), min(d - y, TILE[1])
+            if left < right and top < bottom:
+                yield left, top, right, bottom, now
 
     def _cut(self, number: int, key: tuple, at: tuple[int, int]) -> Image.Image:
         """Part of an image. One with another scale is stretched, until the sharp one is there."""
@@ -526,6 +621,13 @@ class Viewer(tk.Frame):
             canvas.create_line(left, top, left, top + height, fill="#d5d8dd")
         for view in page.views if page else ():
             self._draw_mark(view, side, left, top)
+        for (x0, y0, x1, y1), now in self.marked.get((number, side), ()):
+            if now:  # a small page needs more than a colour
+                canvas.create_rectangle(
+                    left + x0 * self.scale - 3, top + y0 * self.scale - 2,
+                    left + x1 * self.scale + 3, top + y1 * self.scale + 2,
+                    outline=SELECTED, width=look.px(2),
+                )  # fmt: skip
 
     def _draw_mark(self, view: BlockView, side: str, left: int, top: int) -> None:
         key = view.page, view.id
@@ -558,9 +660,37 @@ class Viewer(tk.Frame):
         """Show what the renderer has finished."""
         new = False
         while not self.renderer.finished.empty():
-            key, picture = self.renderer.finished.get()
-            if picture and key[-1] == id(self.latest):
-                self.images[key] = picture
+            key, result = self.renderer.finished.get()
+            if key[-1] != id(self.latest):
+                continue
+            if isinstance(key[3], str):
+                if key[3] == self.query:
+                    self.found[key[:3]] = result or []
+                    new = True
+            elif result:
+                self.images[key] = result
                 new = True
         if new:
+            if self.to_reveal:
+                self._reveal_hit()
             self.draw()
+
+
+def _is_in(box: Rect, block: Rect) -> bool:
+    x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return block[0] <= x <= block[2] and block[1] <= y <= block[3]
+
+
+def _coloured(picture: Image.Image, marks: tuple) -> Image.Image:
+    """Colour the paper behind words like a text marker. The letters stay readable."""
+    for *box, now in marks:
+        part = picture.crop(box)
+        if not (part.width and part.height):
+            continue
+        paint = Image.new("RGB", part.size, FOUND_NOW if now else FOUND)
+        if ImageStat.Stat(part.convert("L")).median[0] < 110:  # light letters on dark paper
+            part = Image.blend(part, paint, 0.45)
+        else:
+            part = ImageChops.multiply(part, paint)
+        picture.paste(part, box[:2])
+    return picture

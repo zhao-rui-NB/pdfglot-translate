@@ -150,7 +150,9 @@ class Editor(tk.Frame):
             self.again.enable(True)
             typed = _joined(self._typed_text())
             if self.follows and typed == self.known and typed != view.text:  # never while typing
+                top = self.text.yview()[0]
                 self._put(view.text)
+                self.text.yview_moveto(top)
             if view.state == "original" and not self._typed_text().strip():
                 self.message.tell("譯文是空的，所以先顯示原文。")
 

@@ -38,14 +38,14 @@ class Guide(tk.Frame):
         known = self.server.url in dict(SERVICES)
         self.service = "" if self.place_name == "local" else self.server.url if known else OTHER
         self.shown: tuple = ()
-        self.signs: list[tk.PhotoImage] = []
+        self.tried: tuple = ()  # what the last step shows
         self.fields: list[Field] = []
         self.progress: Progress | None = None
 
-        area = ScrollArea(self, look, c.centre)
-        area.pack(fill="both", expand=True)
-        area.inside.columnconfigure((0, 2), weight=1)
-        page = tk.Frame(area.inside, background=c.centre)
+        self.area = ScrollArea(self, look, c.centre)
+        self.area.pack(fill="both", expand=True)
+        self.area.inside.columnconfigure((0, 2), weight=1)
+        page = tk.Frame(self.area.inside, background=c.centre)
         page.grid(row=0, column=1, pady=px(24))
         tk.Frame(page, background=c.centre, width=px(WIDTH)).pack()  # keeps the width
         self._text(page, "先準備翻譯用的模型", font=look.title).pack(fill="x")
@@ -54,6 +54,8 @@ class Guide(tk.Frame):
         Segments(page, look, PLACES, self.place_name, self._set_place).pack(anchor="w")
         self.steps = tk.Frame(page, background=c.centre)
         self.steps.pack(fill="x", pady=(px(4), 0))
+        self.last = tk.Frame(page, background=c.centre)  # apart, so that a test changes only this
+        self.last.pack(fill="x")
         row = tk.Frame(page, background=c.centre)
         row.pack(fill="x", pady=(px(14), 0))
         self.start = Button(row, look, "開始使用", app.close_guide, primary=True)
@@ -86,31 +88,38 @@ class Guide(tk.Frame):
         shown = (
             self.place_name, self.service, server.url, server.connecting, server.starting,
             server.problem, tuple(server.models), server.model, server.arrived is None,
-            server.download_problem, server.trying, server.answer, server.answer_problem,
-            server.refreshing, server.refreshed, lmstudio.is_installed(),
+            server.download_problem, server.refreshing, server.refreshed, lmstudio.is_installed(),
         )  # fmt: skip
         if shown != self.shown:
-            self.shown, self.signs, self.fields, self.progress = shown, [], [], None
-            for child in self.steps.winfo_children():
-                child.destroy()
+            self.shown, self.fields, self.progress = shown, [], None
+            _clear(self.steps)
             if self.place_name == "local":
                 self._build_local()
             else:
                 self._build_cloud()
-            here = is_local(server.url) == (self.place_name == "local")
+        here = is_local(server.url) == (self.place_name == "local")
+        ready = server.connected and bool(server.model) and server.arrived is None
+        can_try = here and (ready or self.place_name == "cloud")
+        tried = can_try, self.place_name, server.trying, server.answer, server.answer_problem
+        if tried != self.tried:
+            self.tried = tried
+            _clear(self.last)
+            if can_try:
+                self._build_try()
             self.start.enable(bool(server.answer) and here)
         if self.progress:
             self.progress.show(server.arrived)
             self.share["text"] = f"{server.arrived:.0%}"
 
-    def _step(self, title: str, text: str, done: bool, colour: str = "") -> tk.Frame:
+    def _step(
+        self, title: str, text: str, done: bool, colour: str = "", into: tk.Frame | None = None
+    ) -> tk.Frame:
         """A card with a sign, a title and a text. More can be packed into the result."""
         look, c, px = self.look, self.look.colours, self.look.px
-        card = Rounded(self.steps, look, c.side, c.line, width=1, height=1)
+        card = Rounded(into or self.steps, look, c.side, c.line, width=1, height=1)
         card.pack(fill="x", pady=(px(10), 0))
-        sign = look.sign("done" if done else "waiting")
-        self.signs.append(sign)  # Tk does not keep it alive
-        tk.Label(card, image=sign, background=c.side).pack(
+        card.sign = look.sign("done" if done else "waiting")  # Tk does not keep it alive
+        tk.Label(card, image=card.sign, background=c.side).pack(
             side="left", anchor="n", padx=(px(14), 0), pady=px(12)
         )
         inside = tk.Frame(card, background=c.side)
@@ -170,8 +179,6 @@ class Guide(tk.Frame):
             self._add_refresh(step, "重新檢查")
 
         self._build_model()
-        if server.connected and server.model and server.arrived is None:
-            self._build_try("4. 測試連線", "第一次要先載入模型，可能需要一分鐘。")
 
     def _build_model(self) -> None:
         server, look, px = self.server, self.look, self.look.px
@@ -256,7 +263,6 @@ class Guide(tk.Frame):
             self._label(step, "模型名稱")
             self._field(step, self.app.preferences.model, server.set_model)
         self._add_refresh(step, "重新整理模型清單")
-        self._build_try("4. 測試連線", "會把下面這句話傳過去，確認金鑰和模型都能用。")
 
     def _set_service(self, url: str) -> None:
         self.service = url
@@ -271,9 +277,13 @@ class Guide(tk.Frame):
 
     # ------------------------------------------------------------ the last step
 
-    def _build_try(self, title: str, text: str) -> None:
+    def _build_try(self) -> None:
         server, look, px = self.server, self.look, self.look.px
-        step = self._step(title, text, bool(server.answer))
+        if self.place_name == "local":
+            text = "第一次要先載入模型，可能需要一分鐘。"
+        else:
+            text = "會把下面這句話傳過去，確認金鑰和模型都能用。"
+        step = self._step("4. 測試連線", text, bool(server.answer), into=self.last)
         self._text(step, SAMPLE).pack(fill="x", pady=(px(8), 0))
         if server.answer:
             self._text(step, server.answer, font=look.bold).pack(fill="x", pady=(px(2), 0))
@@ -295,3 +305,9 @@ class Guide(tk.Frame):
     def _try_out(self) -> None:
         self._finish_fields()
         self.server.try_out()
+
+
+def _clear(frame: tk.Frame) -> None:
+    for child in frame.winfo_children():
+        child.destroy()
+    frame.configure(height=1)  # it keeps its height if nothing new comes
