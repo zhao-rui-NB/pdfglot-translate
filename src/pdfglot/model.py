@@ -234,6 +234,13 @@ STRESSED = frozenset(
     "warning caution important tip danger".split()
 )
 
+# Headings that many documents have. Next to one of them, capitals are only a way to write headings
+SECTIONS = frozenset(
+    "abstract application applications conclusion contents datasheet description disclaimer "
+    "example examples features figure instructions introduction overview references revision "
+    "specifications summary table".split()
+)
+
 # Overlapping letters blend in a different order when text is redrawn. Differences up
 # to this size (of 255) are far below what can be seen.
 INVISIBLE_DIFFERENCE = 16

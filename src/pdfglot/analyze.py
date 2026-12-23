@@ -39,16 +39,18 @@ from .markup import (
     UNREADABLE,
     has_words,
     is_formula,
+    is_headline,
     is_notice,
     is_sentence,
     is_syntax,
     join_lines,
+    lone_names,
     make_markup,
     ordinary_words,
     without_names,
     without_tags,
 )
-from .model import Around, Block, Box, Glyph, Keep, Line, Link, PageContent, Shape
+from .model import STRESSED, Around, Block, Box, Glyph, Keep, Line, Link, PageContent, Shape
 from .stacks import join_stacks, shapes_in
 
 MATH_FONT = re.compile(r"math|cmmi|cmsy|cmex|symbolmt", re.I)
@@ -720,6 +722,16 @@ class _Page:
             for part in block.parts:
                 part.keep = part.keep or block.keep
 
+    def find_names(self) -> None:
+        """One word in capitals is a name, unless the headings of the page are written so."""
+        texts = [(b, without_tags(b.source)) for b in self.blocks if not b.keep and not b.cell]
+        if any(is_headline(text) for _, text in texts):
+            return
+        for block, text in texts:
+            names = lone_names(text)
+            if names and not all(name.lower() in STRESSED for name in names):
+                block.keep = Keep.CODE
+
     def find_centred(self) -> None:
         """Titles in the middle of the page, of their column, or above their table."""
         text = [
@@ -855,6 +867,7 @@ def analyze(
     page.blocks += page.paragraphs(page.lines)
     if with_parts:
         page.divide()
+    page.find_names()
     page.find_centred()
     page.set_space()
     turned = [g for g in glyphs if not g.upright and g.text.strip()]
