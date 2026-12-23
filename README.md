@@ -91,14 +91,16 @@ pdfglot translate examples/demo.pdf
 
 ![桌面 App：左邊原文，右邊譯文，最右邊可以修改](docs/images/desktop.png)
 
-左右對照原文和譯文，點一段就能修改、重翻或保留原文。目前只在 Windows 11 測試過。安裝好指令版以後，在同一個虛擬環境裡再執行：
+左右對照原文和譯文，點一段就能修改、重翻或保留原文。支援 Windows、macOS 和 Linux，不用先裝 Python。要下載哪個檔案、第一次怎麼打開，寫在 [desktop/README.md](desktop/README.md#下載)。
+
+也可以從原始碼執行。安裝好指令版以後，在同一個虛擬環境裡再執行：
 
 ```powershell
 pip install -e ./desktop
 pdfglot-desktop
 ```
 
-更多說明在 [desktop/README.md](desktop/README.md)。
+第一次打開時，會一步一步帶你準備模型：找到 LM Studio、下載推薦的模型，或改用雲端服務。更多說明在 [desktop/README.md](desktop/README.md)。
 
 ## 指令
 
@@ -151,13 +153,13 @@ pdfglot translate 檔案.pdf --url https://服務的網址/v1 --model 模型名�
 4. 只移除已翻好的原文，在同一個位置寫上譯文。
 5. 比對前後畫面，確認其他地方沒有改變。
 
-判斷靠的是文字位置、字型和線條，沒有針對特定廠商或文件的規則。完整的[判斷規則與限制](docs/rules.zh-TW.md)都有列出來。
+判斷靠的是文字位置、字型和線條，沒有針對特定廠商或文件的規則。怎麼一步一步決定要不要翻譯，請看[流程圖](docs/flow.zh-TW.md)。完整的[判斷規則與限制](docs/rules.zh-TW.md)也都有列出來。
 
 ## 目前的限制
 
 - **沒有 OCR：** 掃描的 PDF 無法翻譯。
 - **沒有框線的表格：** 看得出是表格時整個保留原文，認不出來時會被當成一般文字翻譯。
-- **測試範圍：** 只在 Windows 11、Python 3.11 和上面那個模型測試過，使用 36 份 PDF，來自 20 多個品牌。其中 30 份主要檢查文字辨識（每份最多 80 頁），沒有全部翻譯過。
+- **測試範圍：** 翻譯品質只在 Windows 11、Python 3.11 和上面那個模型測試過，使用 36 份 PDF，來自 20 多個品牌。其中 30 份主要檢查文字辨識（每份最多 80 頁），沒有全部翻譯過。macOS 和 Linux 只跑過自動測試。
 - **雲端服務：** 金鑰和自動重試只用模擬的伺服器測試過，還沒有連過真正的雲端服務。
 - **語言：** 測試過英文翻繁體中文，以及一份簡體翻繁體的文件。其他組合可以執行，但沒有測試。
 - **報告：** 報告和標色圖上的說明只有中文。
@@ -172,7 +174,7 @@ pytest
 ruff check .
 ```
 
-程式架構在 [docs/architecture.md](docs/architecture.md)。請不要把原廠 PDF 加進專案，測試會自己產生 PDF。
+程式架構在 [docs/architecture.md](docs/architecture.md)。改了辨識或判斷的方法時，請同時更新[流程圖](docs/flow.zh-TW.md)和[判斷規則](docs/rules.zh-TW.md)；忘記更新流程圖時，測試會提醒。請不要把原廠 PDF 加進專案，測試會自己產生 PDF。
 
 需要長文件來測速度或試排版時，可以用程式產生，頁數自己決定：
 

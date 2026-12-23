@@ -374,7 +374,7 @@ def test_the_window_is_tried_again(app, monkeypatch):
     tried = []
 
     class Root:
-        def __init__(self):
+        def __init__(self, className):
             tried.append(self)
             if len(tried) < 3:
                 raise app_module.tk.TclError("couldn't read file")

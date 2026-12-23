@@ -17,6 +17,7 @@ MESSAGES = {
     r"the server sends requests to another address.*": "伺服器網址不正確，它把要求轉到別的地方。",
     r"the server sent an answer that is not understood": "看不懂伺服器的回答，請檢查網址。",
     r"the model server refused the request \((\d+)\): (.*)": r"模型伺服器拒絕了要求（\1）：\2",
+    r"LM Studio could not download the model": "LM Studio 沒有下載完成，請到 LM Studio 看原因。",
     r"--url must start with .*": "伺服器網址要用 http:// 或 https:// 開頭。",
     r"--url must not contain .*": "伺服器網址裡不要放密碼或金鑰，請填在金鑰欄位。",
     r"file not found: (.*)": r"找不到檔案：\1",

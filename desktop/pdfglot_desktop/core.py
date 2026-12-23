@@ -18,11 +18,14 @@ from queue import Empty, SimpleQueue
 from pdfglot.client import Client
 from pdfglot.model import PdfglotError
 from pdfglot.session import Session
-from pdfglot.translate import Settings
+from pdfglot.translate import Settings, Translator
 
+from . import lmstudio
 from .messages import in_chinese
 
 SAVE_EVERY = 3.0  # seconds, while the model translates
+WITHOUT_DOCUMENT = ("open", "models", "download", "try")
+SAMPLE = "The supply voltage must not exceed 3.6 V."
 
 
 def serve(connection: Connection, folder: Path) -> None:
@@ -63,7 +66,7 @@ class Core:
             name, *values = command
             if name == "quit":
                 break
-            if not self.session and name not in ("open", "models"):
+            if not self.session and name not in WITHOUT_DOCUMENT:
                 continue  # the document has been closed in the meantime
             try:
                 getattr(self, f"do_{name}")(*values)
@@ -235,5 +238,26 @@ class Core:
                 self.send("models", url, Client(url, 10, key).models(), None)
             except (PdfglotError, OSError) as error:
                 self.send("models", url, [], in_chinese(str(error)))
+
+        threading.Thread(target=ask, daemon=True).start()
+
+    def do_download(self, url: str, key: str | None) -> None:
+        def wait() -> None:
+            try:
+                for share in lmstudio.download(url, key):
+                    self.send("download", share)
+                self.send("downloaded", None)
+            except (PdfglotError, OSError) as error:
+                self.send("downloaded", in_chinese(str(error)))
+
+        threading.Thread(target=wait, daemon=True).start()
+
+    def do_try(self, url: str, model: str | None, key: str | None) -> None:
+        def ask() -> None:
+            try:
+                translator = Translator(Settings(url=url, model=model, key=key))
+                self.send("tried", url, model, *translator.translate(SAMPLE))
+            except (PdfglotError, OSError) as error:
+                self.send("tried", url, model, None, in_chinese(str(error)))
 
         threading.Thread(target=ask, daemon=True).start()

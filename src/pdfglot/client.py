@@ -96,7 +96,7 @@ class Client:
 
     def models(self) -> list[str]:
         """The text models the server offers."""
-        answer = self._request("/models", patient=False)
+        answer = self.request("/models", patient=False)
         try:
             names = [str(model["id"]) for model in answer["data"]]
         except (KeyError, TypeError) as error:
@@ -107,7 +107,7 @@ class Client:
         """The only text model of the server, or the wanted one if the server can be reached."""
         try:
             if wanted:  # only to see whether the server is there
-                self._request("/models", patient=False)
+                self.request("/models", patient=False)
                 return wanted
             names = self.models()
         except _HttpFailure:
@@ -141,7 +141,7 @@ class Client:
         while True:
             options = dict(self._options)
             try:
-                answer = self._request(
+                answer = self.request(
                     "/chat/completions", {"model": model, "messages": messages, **options}
                 )
                 break
@@ -169,7 +169,7 @@ class Client:
                     return True
         return False
 
-    def _request(self, path: str, body: dict | None = None, patient: bool = True) -> Any:
+    def request(self, path: str, body: dict | None = None, patient: bool = True) -> Any:
         """Send a request. Without ``patient``, a server that cannot be reached fails at once."""
         attempt = 0
         while True:

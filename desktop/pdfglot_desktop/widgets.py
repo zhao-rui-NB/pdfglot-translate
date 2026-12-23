@@ -12,6 +12,7 @@ from . import screen
 from .look import FOCUS, SIGN, Look, mix
 
 TIP_CHECK, TIP_TIME = 60, 4000  # milliseconds
+LONGEST_LIST = 12  # lines, a longer one scrolls
 TURN = 1.1  # seconds for one turn of the ring
 MOVES = {"done": 0.45, "review": 0.4}  # signs that move once when they appear, in seconds
 
@@ -290,10 +291,11 @@ class Field(Rounded):
         self.entry.pack(fill="x", expand=True, padx=look.px(10))
         self.bind("<Button-1>", lambda event: self.entry.focus_set())
         self.entry.bind("<FocusIn>", lambda event: self.paint(c.field, c.accent))
-        self.entry.bind("<FocusOut>", lambda event: (self.paint(c.field, c.edge), self._done()))
-        self.entry.bind("<Return>", lambda event: self._done())
+        self.entry.bind("<FocusOut>", lambda event: (self.paint(c.field, c.edge), self.finish()))
+        self.entry.bind("<Return>", lambda event: self.finish())
 
-    def _done(self) -> None:
+    def finish(self) -> None:
+        """Hand over what was typed, if it is new."""
         if self.entry.get() != self.value:
             self.value = self.entry.get()
             self.done(self.value)
@@ -332,22 +334,41 @@ class Choice(Button):
             return
         look, c = self.look, self.look.colours
         self.popup = popup = tk.Toplevel(self, background=c.field)
-        popup.overrideredirect(True)
+        screen.make_borderless(popup)
         rows = RowList(popup, look, self._choose, background=c.field)
         rows.show([Row(value, text) for value, text in self.choices], self.current)
         rows.pack(fill="both", expand=True, pady=look.px(4))
         needed = max(look.text.measure(text) for _, text in self.choices) + look.px(64)
-        width, height = (
-            max(self.winfo_width(), needed),
-            look.px(8) + len(self.choices) * rows.height,
-        )
+        width = max(self.winfo_width(), needed)
+        height = look.px(8) + min(len(self.choices), LONGEST_LIST) * rows.height
         x, y = self.winfo_rootx(), self.winfo_rooty() + self.winfo_height() + look.px(4)
         popup.geometry(f"{width}x{height}+{x}+{y}")
         popup.update_idletasks()
         screen.round_corners(popup)
-        popup.focus_force()
-        popup.bind("<FocusOut>", lambda event: self.after(120, self._close))
         popup.bind("<Escape>", lambda event: self._close())
+        if screen.MAC:  # a window without a border never gets the focus there
+            popup.after_idle(self._watch_window, popup)  # not for the click that opened it
+        else:
+            popup.focus_force()
+            popup.bind("<FocusOut>", lambda event: self.after(120, self._close))
+
+    def _watch_window(self, popup: tk.Toplevel) -> None:
+        """Close the list with a click elsewhere in the window, or with a change to another app."""
+        window = self.winfo_toplevel()
+        events = "<Button-1>", "<Deactivate>"
+
+        def leave(event: tk.Event) -> None:
+            if event.widget is not self:  # a click on the box itself closes the list anyway
+                self._close()
+
+        names = [window.bind(event, leave, add="+") for event in events]
+
+        def forget(event: tk.Event) -> None:
+            if event.widget is popup:  # it hears of the parts of the list too
+                for watched, name in zip(events, names, strict=True):
+                    window.unbind(watched, name)
+
+        popup.bind("<Destroy>", forget)
 
     def _choose(self, value: str) -> None:
         self._close()
@@ -474,7 +495,7 @@ class Tip:
         self.timer = None
         c, px, widget = self.look.colours, self.look.px, self.widget
         self.window = tk.Toplevel(widget)
-        self.window.overrideredirect(True)
+        screen.make_borderless(self.window)
         tk.Label(
             self.window, text=self.text, font=self.look.text, background=c.field,
             foreground=c.text, padx=px(8), pady=px(4), highlightthickness=1,

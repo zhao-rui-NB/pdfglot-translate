@@ -12,6 +12,7 @@ from pdfglot.languages import TESTED
 from pdfglot.model import PdfglotError
 from pdfglot.translate import load_glossary
 
+from . import screen
 from .look import BADGE, FOCUS, Look
 from .messages import in_chinese
 from .widgets import (
@@ -227,7 +228,7 @@ class TranslationPanel(Panel):
         area.pack(fill="both", expand=True)
         self.inside = area.inside
         app, look, preferences = self.app, self.look, self.app.preferences
-        inside, c = self.inside, look.colours
+        inside, c, server = self.inside, look.colours, app.server
 
         languages = list(LANGUAGE_NAMES.items())
         self._label("原文語言")
@@ -243,17 +244,18 @@ class TranslationPanel(Panel):
         self._label("要翻哪幾頁（空白是全部，例如 8-10,21）")
         self._add(Field(inside, look, app.tab.page_range, app.set_pages), 4)
         self._label("模型伺服器")
-        self._add(Field(inside, look, preferences.url, app.set_url), 4)
+        self._add(Button(inside, look, "一步一步設定", app.show_guide), 4)
+        self._add(Field(inside, look, preferences.url, server.set_url), 8)
         self._label("模型")
-        names = [(name, name) for name in app.models]
-        if app.models:
+        names = [(name, name) for name in server.models]
+        if server.models:
             choices = [("", "自動選擇唯一的模型"), *names] if len(names) == 1 else names
             current = preferences.model or ("" if len(names) == 1 else "請選擇")
-            self._add(Choice(inside, look, choices, current, app.set_model), 4)
+            self._add(Choice(inside, look, choices, current, server.set_model), 4)
         else:
-            self._add(Field(inside, look, preferences.model, app.set_model), 4)
+            self._add(Field(inside, look, preferences.model, server.set_model), 4)
         self._label("API 金鑰（LM Studio 不用填）")
-        self._add(Field(inside, look, app.key, app.set_key, show="•"), 4)
+        self._add(Field(inside, look, server.key, server.set_key, show="•"), 4)
         if is_local(preferences.url):
             hint = "模型在這台電腦上，文件內容不會傳到網路上。"
         else:
@@ -286,7 +288,8 @@ class SettingsPanel(Panel):
         ):
             button = Button(row, look, text, lambda s=step: app.zoom_all(s))
             button.grid(row=0, column=column, sticky="ew", padx=px(4) if column == 1 else 0)
-        hint = "也可以按 Ctrl 和 +、−，按 Ctrl 和 0 回到 100%。頁面用 Ctrl 和滾輪放大。"
+        key = screen.KEY_NAME
+        hint = f"也可以按 {key} 和 +、−，按 {key} 和 0 回到 100%。頁面用 {key} 和滾輪放大。"
         self._add(Paragraph(self, look, hint, c.quiet), 6)
         self._add(Paragraph(self, look, "匯出格式"), 16)
         formats = [("both", "左右對照"), ("translated", "只有譯文")]

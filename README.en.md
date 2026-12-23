@@ -47,6 +47,10 @@ translated text is kept in a `.pdfglot-progress.jsonl` file next to the output.
 `pdfglot translate --help` lists all options. Only translation into Traditional Chinese has been
 tested. There is no OCR. Reports are in Chinese.
 
+There is also a desktop app (in Chinese) for Windows, macOS and Linux. Which file to download and
+how to open it the first time is described [here](desktop/README.md#下載). On macOS and Linux only
+automatic tests have been run so far.
+
 The [Chinese README](README.md) has the full instructions, and
 [docs/architecture.md](docs/architecture.md) explains how the program works.
 

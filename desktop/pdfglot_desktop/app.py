@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import sys
 import tkinter as tk
 from collections.abc import Iterator
 from math import log
@@ -13,6 +11,7 @@ from queue import SimpleQueue
 from time import monotonic, sleep
 from tkinter import filedialog, messagebox
 
+from pdfglot.client import is_local
 from pdfglot.model import PdfglotError
 from pdfglot.pipeline import parse_pages
 from pdfglot.session import Review, settings_for
@@ -21,14 +20,16 @@ from pdfglot.translate import Settings, load_glossary
 from . import screen
 from .columns import Columns
 from .editor import Editor
+from .guide import Guide
 from .look import Look, app_icons
 from .messages import in_chinese
 from .preferences import Preferences, data_folder
 from .render import Renderer
+from .server import Server
 from .sidebar import PANEL_CLASSES, IconBar, Panel
 from .tab import Tab
 from .viewer import JOINED, LARGEST, SIDES, SMALLEST, PageData, Viewer
-from .widgets import Button, Progress, Segments, Slider, TabBar, line
+from .widgets import Button, Progress, Segments, Slider, TabBar, Tip, line
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -54,12 +55,12 @@ class App:
         self.preferences = Preferences.load(self.preferences_path)
         self.first = path
         self.panel: str | None = "files"
-        self.key = ""
-        self.models: list[str] = []
-        self.connection = "正在連接模型伺服器"
+        self.server = Server(self)
+        # A new person sees the guide instead of an empty window
+        self.guiding = not (self.preferences.guided or self.preferences.recent)
+        self.guide: Guide | None = None
         self.viewer: Viewer | None = None
         self.editor: Editor | None = None
-        self.checking: str | None = None
         self.rescaling: str | None = None
         self.sliding: float | None = None  # zoom that the slider asks for
 
@@ -83,18 +84,20 @@ class App:
             self.root.destroy()
             raise
         self.root.bind("<Configure>", self._configured)
-        self.root.bind_all("<MouseWheel>", self._wheel)
-        self.root.bind_all("<Control-MouseWheel>", self._zoom_wheel)
-        self.root.bind_all("<Shift-MouseWheel>", self._side_wheel)
+        screen.watch_wheel(self.root, self._wheel, self._zoom_wheel, self._side_wheel)
         for key, action in {
             "o": self.ask_file, "e": self.ask_export, "plus": lambda: self.zoom_all(1),
             "equal": lambda: self.zoom_all(1), "minus": lambda: self.zoom_all(-1),
-            "w": lambda: self.close(self.tab), "Tab": lambda: self._next_tab(1),
-            "Shift-Tab": lambda: self._next_tab(-1), "0": lambda: self.zoom_all(0),
+            "w": lambda: self.close(self.tab), "0": lambda: self.zoom_all(0),
             "KP_Add": lambda: self.zoom_all(1),
             "KP_Subtract": lambda: self.zoom_all(-1),
         }.items():  # fmt: skip
-            self.root.bind(f"<Control-{key}>", lambda event, a=action: (a(), "break")[1])
+            self.root.bind(f"<{screen.KEY}-{key}>", lambda event, a=action: (a(), "break")[1])
+        for key, step in (("Tab", 1), ("Shift-Tab", -1)):  # also on a Mac
+            self.root.bind(f"<Control-{key}>", lambda e, s=step: (self._next_tab(s), "break")[1])
+        if screen.MAC:
+            self.root.createcommand("tk::mac::Quit", self.quit)
+            self.root.createcommand("tk::mac::OpenDocument", self._open_all)
         self.root.after(POLL, self._poll)
         self.root.after(3000, self._watch_theme)
 
@@ -103,7 +106,7 @@ class App:
         before = tk._default_root
         for _ in range(3 if TkinterDnD else 0):
             try:
-                root = TkinterDnD.Tk()
+                root = TkinterDnD.Tk(className="PDFGlot")
                 root.drop_target_register(DND_FILES)
                 root.dnd_bind("<<Drop>>", self._dropped)
                 self.can_drop = True
@@ -112,10 +115,10 @@ class App:
                 if tk._default_root is not before:  # half made, it would keep the app running
                     tk._default_root.destroy()
                 sleep(0.2)
-        return tk.Tk()  # files cannot be dropped, but everything else works
+        return tk.Tk(className="PDFGlot")  # files cannot be dropped, but everything else works
 
     def run(self) -> None:
-        self.check_server()
+        self.server.check()
         if self.first:
             self.open(self.first)
         self.root.mainloop()
@@ -135,7 +138,8 @@ class App:
                 break
             tab, name, values = self.events.get()
             if tab in self.tabs:
-                getattr(self, f"on_{name}")(tab, *values)
+                owner = self if hasattr(self, f"on_{name}") else self.server
+                getattr(owner, f"on_{name}")(tab, *values)
         if self.viewer:
             self.viewer.take_pictures()
             self._ask_for_pages()
@@ -166,6 +170,7 @@ class App:
         tab.running = tab.pausing = False
         tab.asked, tab.active = None, {}
         tab.start_core()
+        self.server.lost(tab)
         if tab.path:
             text = f"處理「{tab.path.name}」的程式意外停止了。你的修改都已經存好。要重新載入嗎？"
             if messagebox.askretrycancel("PDFGlot", text):
@@ -194,6 +199,11 @@ class App:
         for name in names:
             self.open(Path(name))
 
+    def _open_all(self, *names: str) -> None:
+        """Files that were opened with the app in the Finder."""
+        for name in names:
+            self.open(Path(name))
+
     def _dropped(self, event: tk.Event) -> str:
         names = [Path(name) for name in self.root.tk.splitlist(event.data)]
         files = [name for name in names if name.suffix.lower() == ".pdf"]
@@ -211,7 +221,7 @@ class App:
             glossary = load_glossary(Path(preferences.glossary))
         return settings_for(
             *tab.languages, url=preferences.url,
-            model=preferences.model or None, key=self.key or None, glossary=glossary,
+            model=preferences.model or None, key=self.server.key or None, glossary=glossary,
         )  # fmt: skip
 
     def _new_tab(self) -> Tab:
@@ -258,7 +268,7 @@ class App:
 
     def select(self, tab: Tab) -> None:
         self.flush()
-        self.tab = tab
+        self.tab, self.guiding = tab, False
         self._build_centre()
         self._build_panel()
         self._refresh()
@@ -273,13 +283,14 @@ class App:
         if len(self.tabs) == 1:
             tab.send("close")
             tab.forget(tab.position.mode)
+            self.select(tab)
         else:
             tab.send("quit")
             self.leaving[tab.path] = tab.process
             index = self.tabs.index(tab)
             self.tabs.remove(tab)
-            tab = self.tabs[max(index - 1, 0)] if tab is self.tab else self.tab
-        self.select(tab)
+            self.select(self.tabs[max(index - 1, 0)] if tab is self.tab else self.tab)
+            self.server.lost(tab)
 
     def on_opened(self, tab: Tab, path: Path, work: Path, frames: list, finished: set) -> None:
         tab.frames, tab.finished, tab.work, tab.message = frames, finished, work, ""
@@ -342,6 +353,11 @@ class App:
             self._translate(again=False)
 
     def _translate(self, again: bool) -> None:
+        if self.server.problem and is_local(self.server.url):
+            text = f"還不能翻譯。{self.server.problem}\n\n要打開設定的步驟嗎？"
+            if messagebox.askokcancel("PDFGlot", text):
+                self.show_guide()
+            return
         try:
             self.tab.wanted = self.tab.numbers()
             settings = self.settings(self.tab)
@@ -451,11 +467,8 @@ class App:
         if damaged:
             pages = "、".join(map(str, damaged))
             text += f"\n第 {pages} 頁在譯文以外的地方也有變動，請檢查。"
-        if sys.platform == "win32":
-            if messagebox.askyesno("PDFGlot", text + "\n\n要現在打開它嗎？"):
-                os.startfile(target)
-        else:
-            messagebox.showinfo("PDFGlot", text)
+        if messagebox.askyesno("PDFGlot", text + "\n\n要現在打開它嗎？"):
+            screen.show(target)
 
     # ------------------------------------------------------------ settings
 
@@ -465,51 +478,17 @@ class App:
         except OSError:
             pass  # they are only a convenience
 
-    def check_server(self) -> None:
-        self.models, self.connection = [], "正在連接模型伺服器"
-        self.send("models", self.preferences.url, self.key or None)
-        self._show_status()
-
-    def on_models(self, tab: Tab, url: str, models: list[str], problem: str | None) -> None:
-        if url != self.preferences.url:
-            return
-        self.models = models
-        if problem:
-            self.connection = "模型伺服器沒有連上"
-        elif not models:
-            self.connection = "已連線，但是沒有載入模型"
-        else:
-            name = self.preferences.model or (models[0] if len(models) == 1 else "請選擇模型")
-            self.connection = f"模型已連線：{name}"
-        if self.panel == "translation":
+    def server_changed(self, models: bool = False) -> None:
+        """``models``: there are other ones to choose from."""
+        if models and self.panel == "translation":
             self._build_panel()
+        if self.guide:
+            self.guide.refresh()
         self._show_status()
-        # Look again, so that starting LM Studio later is noticed
-        if self.checking:
-            self.root.after_cancel(self.checking)
-        wait = 30000 if models else 5000
-        self.checking = self.root.after(wait, self._check_again)
 
-    def _check_again(self) -> None:
-        self.checking = None
-        self.send("models", self.preferences.url, self.key or None)
-
-    def _setting(self, name: str, value: object) -> None:
+    def set_preference(self, name: str, value: object) -> None:
         setattr(self.preferences, name, value)
         self._save_preferences()
-
-    def set_url(self, url: str) -> None:
-        self._setting("url", url.strip() or Settings.url)
-        self.check_server()
-        self._build_panel()
-
-    def set_model(self, model: str) -> None:
-        self._setting("model", model.strip())
-        self.check_server()
-
-    def set_key(self, key: str) -> None:
-        self.key = key.strip()
-        self.check_server()
 
     def set_source(self, source: str) -> None:
         old, target = self.tab.languages
@@ -529,7 +508,7 @@ class App:
             return
         tab.languages = source, target
         self.preferences.source = source
-        self._setting("target", target)
+        self.set_preference("target", target)
         if tab.path:
             self._load(tab, tab.path, keep=True)  # each pair of languages has its own saved work
         else:
@@ -557,11 +536,11 @@ class App:
         except PdfglotError as error:
             messagebox.showerror("PDFGlot", in_chinese(str(error)))
             return
-        self._setting("glossary", name)
+        self.set_preference("glossary", name)
         self._build_panel()
 
     def set_theme(self, theme: str) -> None:
-        self._setting("theme", theme)
+        self.set_preference("theme", theme)
         self.root.after_idle(self.build)
 
     def zoom_all(self, direction: int) -> None:
@@ -573,7 +552,7 @@ class App:
         if direction > 0 and new > self._largest_zoom():
             self.tab.message = "視窗要再大一點，介面才能繼續放大"
         elif new != self.preferences.zoom:
-            self._setting("zoom", new)
+            self.set_preference("zoom", new)
             self.root.after_idle(self.build)
         self._show_status()
 
@@ -588,10 +567,10 @@ class App:
         return max((z for z in SIZES if z <= 100 * room + 1), default=SIZES[0])
 
     def set_format(self, value: str) -> None:
-        self._setting("bilingual", value == "both")
+        self.set_preference("bilingual", value == "both")
 
     def set_marks(self, value: str) -> None:
-        self._setting("marks", value == "on")
+        self.set_preference("marks", value == "on")
         if self.viewer:
             self.viewer.marks = self.preferences.marks
             self.viewer.draw()
@@ -629,7 +608,9 @@ class App:
         footer.pack(side="bottom", fill="x")
         line(self.root, look, "bottom")
         options = {"font": look.small, "background": c.bar, "foreground": c.quiet}
-        self.left_status = tk.Label(footer, **options)
+        self.left_status = tk.Label(footer, cursor="hand2", **options)
+        self.left_status.bind("<Button-1>", lambda event: self.show_guide())
+        Tip(self.left_status, look, "設定模型")
         self.left_status.pack(side="left", padx=(px(14), px(20)), pady=px(3))
         self.middle_status = tk.Label(footer, **options)
         self.middle_status.pack(side="left")
@@ -655,13 +636,16 @@ class App:
     def _build_centre(self) -> None:
         for child in self.centre.winfo_children():
             child.destroy()
-        self.viewer, self.editor, self.percent = None, None, None
+        self.viewer, self.editor, self.percent, self.guide = None, None, None, None
         self.columns.holders.pop("right", None)
         self.tab_bar = TabBar(self.centre, self.look, self.select, self.close, self.ask_file)
         if self.tab.path:
             self.tab_bar.pack(fill="x")
             line(self.centre, self.look, "top")
-        if self.tab.frames:
+        if self.guiding:
+            self.guide = Guide(self.centre, self)
+            self.guide.pack(fill="both", expand=True)
+        elif self.tab.frames:
             self._build_document()
             self.columns.fit()
         else:
@@ -688,7 +672,7 @@ class App:
         if name == "left":
             self.toggle_panel(self.panel)
         else:
-            self._setting("editor", shown)
+            self.set_preference("editor", shown)
             self._place_editor()
 
     def _place_editor(self) -> None:
@@ -699,6 +683,15 @@ class App:
             self.columns.holders.pop("right", None)
             self.editor_holder.pack_forget()
         self.columns.fit()
+
+    def show_guide(self) -> None:
+        self.flush()
+        self.guiding = True
+        self._build_centre()
+
+    def close_guide(self) -> None:
+        self.set_preference("guided", True)
+        self.select(self.tab)
 
     def _build_welcome(self) -> None:
         look, c = self.look, self.look.colours
@@ -762,7 +755,7 @@ class App:
             self._show_selected()
 
     def _set_mode(self, mode: str) -> None:
-        self._setting("view", mode)
+        self.set_preference("view", mode)
         self.viewer.set_mode(mode)
 
     def zoom(self, direction: int, at: tuple[int, int] | None = None) -> None:
@@ -802,7 +795,7 @@ class App:
         self._show_status()
 
     def _show_status(self) -> None:
-        self.left_status["text"] = self.connection
+        self.left_status["text"] = self.server.status()
         self.middle_status["text"] = self.tab.status()
         self.progress.show(self.tab.progress())
         self.right_status["text"] = self.tab.edits()
@@ -858,23 +851,23 @@ class App:
             widget = widget.master
         return widget
 
-    def _wheel(self, event: tk.Event) -> None:
+    def _wheel(self, event: tk.Event, steps: float) -> None:
         """Turn what is under the mouse, whatever has the focus."""
         widget = self._under(event, "on_wheel")
         if widget:
-            widget.on_wheel(-event.delta / 120)
+            widget.on_wheel(-steps)
 
-    def _side_wheel(self, event: tk.Event) -> None:
+    def _side_wheel(self, event: tk.Event, steps: float) -> None:
         widget = self._under(event, "on_side_wheel")
         if widget:
-            widget.on_side_wheel(-event.delta / 120)
+            widget.on_side_wheel(-steps)
 
-    def _zoom_wheel(self, event: tk.Event) -> None:
+    def _zoom_wheel(self, event: tk.Event, steps: float) -> None:
         """Make the pages larger or smaller around the mouse."""
         if self._under(event, "on_side_wheel"):
             canvas = self.root.winfo_containing(event.x_root, event.y_root)
             at = event.x_root - canvas.winfo_rootx(), event.y_root - canvas.winfo_rooty()
-            self.zoom(1 if event.delta > 0 else -1, at)
+            self.zoom(1 if steps > 0 else -1, at)
 
     def _callback_failed(self, *error: object) -> None:
         import traceback

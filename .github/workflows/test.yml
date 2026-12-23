@@ -5,14 +5,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.11", "3.13"]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install -e .[dev] -e ./desktop
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tk xvfb
+      # The second one names the failed test on the page of the run
+      - run: pip install -e .[dev] -e ./desktop pytest-github-actions-annotate-failures
       - run: ruff check .
-      - run: pytest
+      - run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} pytest

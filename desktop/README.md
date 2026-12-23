@@ -2,10 +2,30 @@
 
 用 Python 內建的 Tkinter 做的視窗。PDF 的處理和指令版用同一套程式。
 
+## 下載
+
+| 系統 | 檔案 | 說明 |
+| --- | --- | --- |
+| Windows 10、11 | `…-windows-setup.exe` | 安裝版，只裝給目前的使用者，不需要系統管理員 |
+| Windows 10、11 | `…-windows-portable.zip` | 免安裝版，解壓縮後打開 `PDFGlot.exe` |
+| macOS 15 以上，Apple 晶片（M1 以後） | `…-mac-apple.dmg` | 拖到「應用程式」 |
+| macOS 15 以上，Intel | `…-mac-intel.dmg` | 拖到「應用程式」 |
+| Linux（x64，Ubuntu 22.04 或更新的系統） | `…-linux-x64.AppImage` | 一個檔案，不用安裝 |
+
+只要下載其中一個。正式版會放在 [Releases](https://github.com/zhao-rui-NB/pdfglot-translate/releases)。還沒有正式版以前，試用版在 [Actions](https://github.com/zhao-rui-NB/pdfglot-translate/actions/workflows/package.yml) 每次執行的頁面最下方，要先登入 GitHub。
+
+程式沒有付費的數位簽章，所以第一次打開時系統會提醒：
+
+- **Windows：** 按「其他資訊」，再按「仍要執行」。
+- **macOS：** 看到警告後按「完成」，再到「系統設定」的「隱私權與安全性」，往下找到 PDFGlot，按「強制打開」。
+- **Linux：** 先允許執行：在檔案的「內容」裡打開執行權限，或用 `chmod +x PDFGlot-*.AppImage`。
+
+也可以從原始碼執行，做法在[首頁](../README.md#桌面-app試用版)。
+
 ## 怎麼用
 
-1. 先打開 LM Studio，載入模型並啟動伺服器。
-2. 執行 `pdfglot-desktop`，把 PDF 拖進視窗。
+1. 執行 `pdfglot-desktop`。第一次打開時，照畫面上的步驟準備模型，做法在下一節。
+2. 把 PDF 拖進視窗。
 3. 預設是英文翻成繁體中文。要換語言或只翻幾頁時，到「翻譯設定」選「原文語言」和「翻譯成」，或填頁數。
 4. 按「開始翻譯」。可以隨時暫停，翻好的頁面會先顯示。
 5. 點頁面上的任何一段，在右邊修改譯文、請模型重翻，或保留原文。
@@ -30,15 +50,26 @@
 
 可以同時開好幾份 PDF，每一份是一個分頁。翻譯會在背景繼續，不用等它完成才看另一份。右欄收起來以後，點頁面上的一段文字就會再打開。
 
+## 準備模型
+
+第一次打開會看到準備模型的步驟。之後要再看，點左下角的連線狀態，或「翻譯設定」裡的「一步一步設定」。
+
+- **用這台電腦：** App 會自己找 LM Studio，可以幫你啟動伺服器。沒有模型時，按一下就能請 LM Studio 下載推薦的 Hy-MT3 1.8B（1.9 GB，[Apache-2.0](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF)）。文件內容不會傳到網路上。
+- **用雲端服務：** 選一家服務，填入 API 金鑰，再選模型。文件的文字會傳到那家公司，也可能要付費。金鑰只留到關閉 App。
+
+最後可以試翻一句，確認真的能用。
+
 ## 存檔
 
-每次修改都會自動存到 `%LOCALAPPDATA%\PDFGlot`。下次開同一份 PDF 會接著做，就算檔名改了也可以。這個資料夾裡有文件的原文和譯文，不需要時可以刪除。API 金鑰不會存檔。
+每次修改都會自動存到 `%LOCALAPPDATA%\PDFGlot`。在 macOS 是 `~/Library/Application Support/PDFGlot`，在 Linux 是 `~/.local/share/pdfglot`。下次開同一份 PDF 會接著做，就算檔名改了也可以。這個資料夾裡有文件的原文和譯文，不需要時可以刪除。API 金鑰不會存檔。
 
 ## 目前的限制
 
-- 只在 Windows 11 測試過，螢幕縮放測試過 100% 和 125%。
+- 只有 Windows 11 由人實際用過，螢幕縮放測試過 100% 和 125%。macOS 和 Linux 只在 GitHub 的機器上自動測試過打開、翻譯和匯出，用的是模擬的模型，沒有接過真正的 LM Studio。
+- Intel Mac 版用的 pikepdf 和 cryptography 比其他版本舊，因為新版不再提供 Intel Mac 的套件。
 - 譯文必須放得進原本的位置。放不下時頁面不變，右邊會說明原因。
 - 不能合併或拆開段落，也不能在 App 裡修改詞彙表。
 - 程式碼、公式和圖片會照原檔保留，不能改成翻譯。
 - 每個分頁有自己的處理程式，開越多份，用的記憶體越多。好幾份同時翻譯時，會共用同一個模型，每一份都會變慢。
+- 準備模型的步驟裡，雲端服務和「啟動」按鈕還沒有實際試過，下載只用模擬的 LM Studio 測試過。
 - 匯出的時候不能同時翻譯或修改，要等它完成。

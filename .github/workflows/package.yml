@@ -1,4 +1,4 @@
-# Packs the desktop app for Windows, and tries the packed program and the installer.
+# Packs the desktop app for Windows, macOS and Linux, and tries what people will download.
 # A tag such as v1.2.3 also makes a draft of a release, which a person must publish.
 name: package
 on:
@@ -6,13 +6,13 @@ on:
   push:
     branches: ["**"]
     tags: ["v*"]
-    paths: ["packaging/**", ".github/workflows/package.yml", "tests/test_build.py"]
+    paths:
+      - packaging/**
+      - desktop/pyproject.toml
+      - .github/workflows/package.yml
+      - tests/test_build.py
 permissions:
   contents: read
-env:
-  # The translation of Inno Setup 6.7.1, which is on the build machine
-  LANGUAGE_URL: https://raw.githubusercontent.com/jrsoftware/issrc/is-6_7_1/Files/Languages/Unofficial/ChineseTraditional.isl
-  LANGUAGE_SHA256: ab22b0ebf82969d1c9a7208e0e9f60e5119c0c95b9dacc00eb8e5582c7d3c604
 jobs:
   windows:
     runs-on: windows-2025
@@ -20,19 +20,17 @@ jobs:
     defaults:
       run:
         shell: pwsh
+    env:
+      # The translation of Inno Setup 6.7.1, which is on the build machine
+      LANGUAGE_URL: https://raw.githubusercontent.com/jrsoftware/issrc/is-6_7_1/Files/Languages/Unofficial/ChineseTraditional.isl
+      LANGUAGE_SHA256: ab22b0ebf82969d1c9a7208e0e9f60e5119c0c95b9dacc00eb8e5582c7d3c604
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - run: pip install -e .[dev] -e ./desktop pyinstaller==6.22.3
-      - name: Read the version
-        run: |
-          $version = python -c "from importlib.metadata import version; print(version('pdfglot-desktop'))"
-          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$version") {
-            throw "The tag $env:GITHUB_REF_NAME does not fit the version $version"
-          }
-          "VERSION=$version" >> $env:GITHUB_ENV
+      - run: python packaging/version.py >> $env:GITHUB_ENV
       - run: pyinstaller packaging/pdfglot.spec --noconfirm
       - name: Try the portable program
         run: |
@@ -46,12 +44,13 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp /DVersion=$env:VERSION `
             /DSource=dist\PDFGlot /DOutput=dist packaging\installer.iss
           if ($LASTEXITCODE) { throw "Inno Setup failed" }
-          Compress-Archive dist\PDFGlot "dist\PDFGlot-$env:VERSION-portable.zip"
+          Compress-Archive dist\PDFGlot "dist\PDFGlot-$env:VERSION-windows-portable.zip"
       - name: Install, try and uninstall
         run: |
           $place = "$env:LOCALAPPDATA\Programs\PDFGlot"
           $quiet = "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
-          $run = Start-Process "dist\PDFGlot-$env:VERSION-setup.exe" ($quiet + "/CURRENTUSER") -Wait -PassThru
+          $setup = "dist\PDFGlot-$env:VERSION-windows-setup.exe"
+          $run = Start-Process $setup ($quiet + "/CURRENTUSER") -Wait -PassThru
           if ($run.ExitCode) { throw "The installer ended with $($run.ExitCode)" }
           $env:PDFGLOT_EXE = "$place\PDFGlot.exe"
           pytest tests/test_build.py
@@ -59,25 +58,109 @@ jobs:
           Start-Process "$place\unins000.exe" $quiet -Wait
           for ($i = 0; (Test-Path $env:PDFGLOT_EXE) -and $i -lt 30; $i++) { Start-Sleep 1 }
           if (Test-Path $env:PDFGLOT_EXE) { throw "The program is still there" }
-      - uses: actions/upload-artifact@v5
+      # Each file is a download of its own, so nobody has to take more than one
+      - uses: actions/upload-artifact@v7
         with:
-          name: PDFGlot-windows
-          path: |
-            dist/PDFGlot-*-setup.exe
-            dist/PDFGlot-*-portable.zip
+          path: dist/PDFGlot-*-windows-setup.exe
+          archive: false
           if-no-files-found: error
           retention-days: 14
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/PDFGlot-*-windows-portable.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            chip: apple
+          - runner: macos-15-intel
+            chip: intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      # The newest pikepdf and cryptography have no package for Intel, so take the last that has
+      - run: pip install --prefer-binary -e .[dev] -e ./desktop pyinstaller==6.22.3
+      - run: python packaging/version.py >> "$GITHUB_ENV"
+      - run: pyinstaller packaging/pdfglot.spec --noconfirm
+      - name: Make the disk image
+        run: sh packaging/dmg.sh dist/PDFGlot.app "dist/PDFGlot-$VERSION-mac-${{ matrix.chip }}.dmg"
+      - name: Copy the app from the image and try it
+        run: |
+          hdiutil attach dist/PDFGlot-*.dmg -mountpoint "$RUNNER_TEMP/image" -nobrowse
+          cp -R "$RUNNER_TEMP/image/PDFGlot.app" /Applications
+          hdiutil detach "$RUNNER_TEMP/image"
+          codesign --verify --deep --strict /Applications/PDFGlot.app
+          PDFGLOT_EXE=/Applications/PDFGlot.app/Contents/MacOS/PDFGlot pytest tests/test_build.py
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/PDFGlot-*.dmg
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+  linux:
+    runs-on: ubuntu-22.04  # an old one, because the program needs a system at least as new
+    timeout-minutes: 30
+    env:
+      TOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+      TOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+      RUNTIME_URL: https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+      RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: sudo apt-get update && sudo apt-get install -y tk xvfb
+      - run: pip install -e .[dev] -e ./desktop pyinstaller==6.22.3
+      - run: python packaging/version.py >> "$GITHUB_ENV"
+      - run: pyinstaller packaging/pdfglot.spec --noconfirm
+      - name: Make the AppImage
+        run: |
+          export TOOLS="$RUNNER_TEMP/tools"
+          mkdir "$TOOLS"
+          curl -sSfL "$TOOL_URL" -o "$TOOLS/appimagetool"
+          curl -sSfL "$RUNTIME_URL" -o "$TOOLS/runtime"
+          echo "$TOOL_SHA256  $TOOLS/appimagetool" | sha256sum -c
+          echo "$RUNTIME_SHA256  $TOOLS/runtime" | sha256sum -c
+          chmod +x "$TOOLS/appimagetool"
+          sh packaging/appimage.sh dist/PDFGlot build/pdfglot/pdfglot.png \
+            "dist/PDFGlot-$VERSION-linux-x64.AppImage"
+      - name: Try the AppImage
+        run: PDFGLOT_EXE=$(ls "$PWD"/dist/*.AppImage) xvfb-run -a pytest tests/test_build.py
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/PDFGlot-*.AppImage
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
   release:
     if: github.ref_type == 'tag'
-    needs: windows
+    needs: [windows, mac, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
-          name: PDFGlot-windows
-      - run: gh release create "$GITHUB_REF_NAME" PDFGlot-* --draft --generate-notes --title "PDFGlot ${GITHUB_REF_NAME#v}"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          path: files
+          merge-multiple: true
+          skip-decompress: true  # the portable version is a zip on purpose
+      - run: |
+          test "$(find files -type f | wc -l)" -eq 5
+          find files -type f -print0 | xargs -0 gh release create "$GITHUB_REF_NAME" \
+            --draft --generate-notes --title "PDFGlot ${GITHUB_REF_NAME#v}"

@@ -1,9 +1,66 @@
-"""What Windows knows about monitors and colours. Other systems get plain defaults."""
+"""Everything that differs between Windows, macOS and Linux in the window."""
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 import tkinter as tk
+from collections.abc import Callable
+from time import monotonic
+
+MAC = sys.platform == "darwin"
+FAMILIES = {  # fonts with Traditional Chinese, the best one first
+    "win32": ("Microsoft JhengHei UI",),
+    "darwin": ("PingFang TC", "Heiti TC"),
+}.get(sys.platform, ("Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC", "Noto Sans"))
+KEY, KEY_NAME = ("Command", "Command") if MAC else ("Control", "Ctrl")  # for shortcuts
+WHEEL = 4 if MAC else 120  # what one step of the wheel counts in an event
+
+
+def watch_wheel(root: tk.Misc, plain: Callable, zoom: Callable, side: Callable) -> None:
+    """Each function gets the event and the steps, which are positive for up."""
+    for prefix, action in (("", plain), (f"{KEY}-", zoom), ("Shift-", side)):
+        if sys.platform == "linux":  # there the wheel is two buttons
+            for number, steps in ((4, 1), (5, -1)):
+                root.bind_all(
+                    f"<{prefix}Button-{number}>", lambda event, a=action, s=steps: a(event, s)
+                )
+        else:
+            root.bind_all(
+                f"<{prefix}MouseWheel>", lambda event, a=action: a(event, event.delta / WHEEL)
+            )
+
+
+def make_borderless(window: tk.Toplevel) -> None:
+    """For lists and hints. Call it before the window is shown."""
+    if MAC:
+        window.tk.call("::tk::unsupported::MacWindowStyle", "style", window, "help", "noActivates")
+    else:
+        window.overrideredirect(True)
+
+
+def outside() -> dict[str, str]:
+    """The environment for other programs. A packed app has its own libraries in it."""
+    variables = dict(os.environ)
+    if getattr(sys, "frozen", False) and sys.platform == "linux":
+        before = variables.pop("LD_LIBRARY_PATH_ORIG", None)
+        variables.pop("LD_LIBRARY_PATH", None)
+        if before:
+            variables["LD_LIBRARY_PATH"] = before
+    return variables
+
+
+def show(target: object) -> None:
+    """Open a file or an address with the program the person uses for it."""
+    if sys.platform == "win32":
+        os.startfile(target)
+    else:
+        try:
+            subprocess.Popen(["open" if MAC else "xdg-open", str(target)], env=outside())
+        except OSError:
+            pass  # there is no such program
+
 
 if sys.platform == "win32":
     import ctypes
@@ -72,11 +129,31 @@ else:
     def is_dragging() -> bool:
         return False
 
+    _dark = [False, 0.0]  # the last answer, and until when it counts
+
     def system_is_dark() -> bool:
-        return False
+        if monotonic() > _dark[1]:
+            command = (
+                ["defaults", "read", "-g", "AppleInterfaceStyle"]
+                if MAC
+                else ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"]
+            )
+            try:
+                answer = subprocess.run(
+                    command, capture_output=True, text=True, timeout=2, env=outside()
+                ).stdout
+            except (OSError, subprocess.TimeoutExpired):
+                answer = ""
+            _dark[:] = ["dark" in answer.lower(), monotonic() + 10]
+        return _dark[0]
 
     def colour_title(window: tk.Misc, dark: bool) -> None:
-        pass
+        if MAC:
+            try:
+                name = "darkaqua" if dark else "aqua"
+                window.tk.call("::tk::unsupported::MacWindowStyle", "appearance", window, name)
+            except tk.TclError:  # an older Tk
+                pass
 
     def round_corners(window: tk.Misc) -> None:
         pass
