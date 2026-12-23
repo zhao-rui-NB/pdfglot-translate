@@ -184,6 +184,13 @@ ruff check .
 python examples/make_samples.py 300 long.pdf
 ```
 
+找出譯文頁面上可疑的地方，例如文字重疊、公式被改動、上下標不見。第二行不用模型，用假的譯文檢查整個資料夾：
+
+```
+python tools/find_faults.py 原文.pdf 譯文.pdf --pictures 圖片資料夾
+python tools/try_layout.py PDF資料夾 結果資料夾 --most 40 --pictures
+```
+
 README 的對照圖也是用這些頁面做的，做法寫在 [examples/make_pictures.py](examples/make_pictures.py)。
 
 產生的文件會輪流使用 7 種排版：封面和目錄、文章、兩欄論文、暫存器表格、程式碼、方塊圖和電氣特性表、橫向表格。每頁的句子和數字都不同，內容全是虛構的，可以自由分享。這些頁面只用 PDF 內建的字型，比真實文件單純，所以發布前仍要用真實的 PDF 抽查。
