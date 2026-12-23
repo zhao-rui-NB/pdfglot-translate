@@ -4,7 +4,7 @@
 
 用自己電腦上的 AI 模型，把英文 PDF datasheet 和技術文件翻成繁體中文，並保留原本的排版。
 
-[English](README.en.md)
+**[下載 App](https://github.com/zhao-rui-NB/pdfglot-translate/releases/latest)**（Windows、macOS、Linux）｜[English](README.en.md)
 
 ![左邊是英文原文，右邊是翻譯後的同一頁](docs/images/demo.png)
 
@@ -43,7 +43,9 @@
 - **中斷後接著翻：** 再執行一次同樣的指令，就會從停下的地方繼續。
 - **在自己的電腦上執行：** 使用 LM Studio 時，文件內容不會傳到網路上。
 
-## 安裝
+## 安裝指令版
+
+只想用視窗操作的話，直接看[桌面 App](#桌面-app)，不用做這一段。
 
 需要 [Python](https://www.python.org/downloads/) 3.11 以上和 [Git](https://git-scm.com/)。
 
@@ -87,11 +89,11 @@ pdfglot translate examples/demo.pdf
 
 完成後，`examples` 資料夾會多出兩個檔案：`demo.zh-TW.pdf` 是左右對照的譯文，`demo.zh-TW.report.md` 是報告，列出沒有翻成的段落。
 
-## 桌面 App（試用版）
+## 桌面 App
 
 ![桌面 App：左邊原文，右邊譯文，最右邊可以修改](docs/images/desktop.png)
 
-左右對照原文和譯文，點一段就能修改、重翻或保留原文。可以同時開好幾份文件，進度會自動儲存。支援 Windows、macOS 和 Linux，不用先裝 Python。要下載哪個檔案、第一次怎麼打開，寫在 [desktop/README.md](desktop/README.md#下載)。
+左右對照原文和譯文，點一段就能修改、重翻或保留原文。可以同時開好幾份文件，進度會自動儲存。支援 Windows、macOS 和 Linux，不用先裝 Python。到 [Releases](https://github.com/zhao-rui-NB/pdfglot-translate/releases/latest) 下載，那裡也寫了要選哪個檔案、第一次怎麼打開。macOS 和 Linux 版還是測試版。
 
 也可以從原始碼執行。安裝好指令版以後，在同一個虛擬環境裡再執行：
 

@@ -1,5 +1,5 @@
 # Packs the desktop app for Windows, macOS and Linux, and tries what people will download.
-# A tag such as v1.2.3 also makes a draft of a release, which a person must publish.
+# A tag such as v1.2.3 also publishes a release, so only set one after a person has agreed.
 name: package
 on:
   workflow_dispatch:
@@ -155,6 +155,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: files
@@ -162,5 +163,8 @@ jobs:
           skip-decompress: true  # the portable version is a zip on purpose
       - run: |
           test "$(find files -type f | wc -l)" -eq 5
+          sed "s/VERSION/${GITHUB_REF_NAME#v}/g" packaging/release-notes.md > notes.md
+          # A draft first, so that nobody sees a release without all its files
           find files -type f -print0 | xargs -0 gh release create "$GITHUB_REF_NAME" \
-            --draft --generate-notes --title "PDFGlot ${GITHUB_REF_NAME#v}"
+            --draft --verify-tag --notes-file notes.md --title "PDFGlot ${GITHUB_REF_NAME#v}"
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest

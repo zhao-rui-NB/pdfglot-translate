@@ -2,7 +2,7 @@
   <img src="docs/images/readme-en.svg" alt="PDFGlot" width="640">
 </h1>
 
-[繁體中文](README.md)
+**[Download the app](https://github.com/zhao-rui-NB/pdfglot-translate/releases/latest)** (Windows, macOS, Linux) | [繁體中文](README.md)
 
 PDFGlot translates English PDF datasheets and technical documents into Traditional Chinese
 with a model on your own computer, and keeps the original layout.
@@ -47,9 +47,9 @@ translated text is kept in a `.pdfglot-progress.jsonl` file next to the output.
 `pdfglot translate --help` lists all options. Only translation into Traditional Chinese has been
 tested. There is no OCR. Reports are in Chinese.
 
-There is also a desktop app (in Chinese) for Windows, macOS and Linux. Which file to download and
-how to open it the first time is described [here](desktop/README.md#下載). On macOS and Linux only
-automatic tests have been run so far.
+There is also a desktop app (in Chinese) for Windows, macOS and Linux on the
+[Releases](https://github.com/zhao-rui-NB/pdfglot-translate/releases/latest) page.
+On macOS and Linux only automatic tests have been run so far.
 
 The [Chinese README](README.md) has the full instructions, and
 [docs/architecture.md](docs/architecture.md) explains how the program works.

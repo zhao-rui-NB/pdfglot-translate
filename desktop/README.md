@@ -12,7 +12,7 @@
 | macOS 15 以上，Intel | `…-mac-intel.dmg` | 拖到「應用程式」 |
 | Linux（x64，Ubuntu 22.04 或更新的系統） | `…-linux-x64.AppImage` | 一個檔案，不用安裝 |
 
-只要下載其中一個。正式版會放在 [Releases](https://github.com/zhao-rui-NB/pdfglot-translate/releases)。還沒有正式版以前，試用版在 [Actions](https://github.com/zhao-rui-NB/pdfglot-translate/actions/workflows/package.yml) 每次執行的頁面最下方，要先登入 GitHub。
+只要下載其中一個。檔案在 [Releases](https://github.com/zhao-rui-NB/pdfglot-translate/releases/latest)，不用登入就能下載。macOS 和 Linux 版還是測試版。
 
 程式沒有付費的數位簽章，所以第一次打開時系統會提醒：
 
@@ -20,7 +20,7 @@
 - **macOS：** 看到警告後按「完成」，再到「系統設定」的「隱私權與安全性」，往下找到 PDFGlot，按「強制打開」。
 - **Linux：** 先允許執行：在檔案的「內容」裡打開執行權限，或用 `chmod +x PDFGlot-*.AppImage`。
 
-也可以從原始碼執行，做法在[首頁](../README.md#桌面-app試用版)。
+也可以從原始碼執行，做法在[首頁](../README.md#桌面-app)。
 
 ## 怎麼用
 
