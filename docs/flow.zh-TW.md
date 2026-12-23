@@ -50,7 +50,9 @@ flowchart TD
     table -- 否 --> contents{{"是目錄的一行嗎？<br/>標題、點線或空白、頁碼"}}
     contents -- 是 --> title["只拿標題往下判斷<br/>編號、點線和頁碼留著"]
     title --> content
-    contents -- 否 --> columns{{"像沒有框線的表格？"}}
+    contents -- 否 --> fraction{{"是分數公式嗎？<br/>橫線的上下都有字"}}
+    fraction -- 是 --> k6["整塊保留原樣"]
+    fraction -- 否 --> columns{{"像沒有框線的表格？"}}
     columns -- 是 --> k3["保留英文<br/>無法確定欄位"]
     columns -- 否 --> join["剩下的字接成一段一段<br/>中間隔著表格直線的字不接在一起<br/>以下每一段分開判斷"]
     join --> content{{"只有公式、代號、<br/>商標或指令的寫法？"}}
@@ -58,8 +60,8 @@ flowchart TD
     content -- 否 --> language{{"不是原文的語言，<br/>或太多字認不出來？"}}
     language -- 是 --> k5["保留英文"]
     language -- 否 --> yes["送去翻譯，看第 4 張圖"]
-    class seen,place,table,contents,columns,content,language ask
-    class k1,k2,k3,k4,k5 keep
+    class seen,place,table,contents,fraction,columns,content,language ask
+    class k1,k2,k3,k4,k5,k6 keep
     class yes ok
     classDef ask fill:#dbeafe,stroke:#1766c2,color:#10243a
     classDef keep fill:#e5e7eb,stroke:#6b7280,color:#1e2329
@@ -77,8 +79,9 @@ flowchart TD
 | 表格 | 框線圍出至少兩格 | `analyze.py` 的 `find_tables` |
 | 圖片或圖中文字 | 在圖片範圍內，或在 6 個以上靠近的圖形裡 | `analyze.py` 的 `find_figures` |
 | 目錄裡不用翻譯的部分 | 標題和頁碼中間有 5 個以上連續的點，或至少 5 行標題的右邊有對齊、由小到大的頁碼。只留點線和頁碼，標題會翻 | `contents.py` 的 `find_entries` |
+| 公式 | 分數：一條短橫線的上下各有一段置中的字，而且整塊裡有 =、×、< 等符號或下標。左右兩邊同高的部分算同一個公式 | `formulas.py` 的 `find_formulas` |
 | 可能是表格，無法確定欄位 | 至少兩列，每列有三段以上分開的文字 | `analyze.py` 的 `find_aligned_columns` |
-| 公式 | 數學字型，或有 =、≤ 等符號而沒有普通單字 | `markup.py` 的 `is_formula` |
+| 公式 | 只有一行時：數學字型，或有 =、≤ 等符號而沒有普通單字 | `markup.py` 的 `is_formula` |
 | 只有編號或符號 | 例如單獨一個「1.」或「•」 | `analyze.py` 的 `_text_block` |
 | 只有編號、代號或符號 | 例如 RW、GPIO25、PA2/TX/SCK、rxd | `markup.py` 的 `has_words` |
 | 商標或版權標示 | 例如 © 開頭的短行 | `markup.py` 的 `is_notice` |
@@ -139,7 +142,7 @@ flowchart TD
     lost -- 有 --> hide["把漏掉的部分換成記號再問，<br/>翻完放回去"]
     hide -- 還是沒過 --> f2
     hide -- 過了 --> fit
-    fit -- 放得下 --> done["寫上中文"]
+    fit -- 放得下 --> done["寫上中文<br/>名稱的下標沿用原文的樣子"]
     fit -- 放不下 --> f3["退回英文"]
     class known,code,check,terms,fit,more,spare,same,lost ask
     class k1,k2 keep
@@ -179,4 +182,4 @@ flowchart TD
 
 `tests/test_flow.py` 會發現判斷規則的程式有變動。這時請看完上面的圖和表，把過時的地方改掉，再把下面這一行換成測試顯示的新值。
 
-<!-- rules: e3d1b82e142e28c2 -->
+<!-- rules: c9a83a3564f2de18 -->

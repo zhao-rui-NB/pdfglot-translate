@@ -68,6 +68,11 @@ def is_raised(glyph: Glyph) -> bool:
     return glyph.rise > 0.15 * glyph.size
 
 
+def is_lowered(glyph: Glyph) -> bool:
+    """Whether it is a subscript, such as the letters after the V of a voltage."""
+    return glyph.rise < -0.08 * glyph.size
+
+
 def all_bold(line: Line) -> bool:
     """Whether the line looks like a heading. Code words in a heading are not bold."""
     glyphs = [g for g in ink_of(line) if not g.mono and not is_raised(g)]
@@ -210,7 +215,7 @@ def add_subscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
                 if len(group) <= SUBSCRIPT and follows(group[0].bbox[0], line, size):
                     for glyph in group:
                         row.remove(glyph)
-                    line += group
+                        line.append(replace(glyph, rise=base - glyph.origin[1]))
 
 
 def follows(x: float, row: list[Glyph], size: float) -> bool:

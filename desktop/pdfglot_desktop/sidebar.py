@@ -469,7 +469,8 @@ class SettingsPanel(Panel):
         kept = app.kept_work()
         button = self._add(Button(inside, look, "清除已儲存的譯文", app.clear_work), 8)
         button.enable(bool(kept))
-        size = sum(path.stat().st_size for path in kept) / 1e6
+        # One can go in this moment, because the core is saving
+        size = sum(path.stat().st_size for path in kept if path.exists()) / 1e6
         hint = "譯文和你的修改會自動存在這台電腦，下次打開同一份 PDF 就能接著用。"
         if kept:
             hint += f"可以清除 {len(kept)} 份，共 {size:.1f} MB，不包括打開中的文件。"

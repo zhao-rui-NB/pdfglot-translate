@@ -31,6 +31,7 @@ from .answers import (
 )
 from .client import Client, RequestFailed
 from .languages import LANGUAGES, Language, has_han
+from .markup import find_names
 from .model import Block, Keep, PdfglotError, Span
 from .progress import ProgressFile
 
@@ -384,4 +385,21 @@ def split_spans(text: str, block: Block) -> list[tuple[str, Span]]:
         position = match.end()
     if position < len(text):
         result.append((text[position:], current))
-    return result
+    return [part for piece in result for part in _with_names(*piece, block)]
+
+
+def _with_names(text: str, span: Span, block: Block) -> Iterator[tuple[str, Span]]:
+    """Put names with a subscript back in their original look."""
+    kept = span.protected or span.link or span.boxes or span.underline
+    if kept or not block.names:
+        yield text, span
+        return
+    at = 0
+    for match in find_names(block.names, text):
+        if match.start() > at:
+            yield text[at : match.start()], span
+        looks = block.names[match[0]]
+        yield "", next((look for look in looks if look.bold == span.bold), looks[0])
+        at = match.end()
+    if at < len(text):
+        yield text[at:], span
