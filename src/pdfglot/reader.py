@@ -15,6 +15,7 @@ from math import hypot
 from typing import Any
 
 import pikepdf
+from pdfminer.pdftypes import resolve1
 
 from .geometry import IDENTITY, bounds, multiply, to_display, upright_view
 from .model import Glyph, Link, Matrix, PageContent, Paint, Shape, Source, UnsupportedPage
@@ -49,7 +50,7 @@ class _State:
     stroke: tuple = ()
     stroke_space: Any = None
     line_width: float = 1
-    optional: bool = False  # inside a layer that can be switched off
+    optional: bool = False  # inside a layer that may be hidden
 
 
 # The Symbol font of Adobe has its own encoding, which pdfplumber does not know
@@ -147,11 +148,12 @@ def split_codes(font: Any, data: bytes) -> list[bytes]:
 
 
 class _Walker:
-    def __init__(self, chars: list[dict], view: Matrix, height: float):
+    def __init__(self, chars: list[dict], view: Matrix, height: float, layers: bool):
         self.height = height
         self.shapes: list[Shape] = []
         self.looks: dict[str, tuple[bool, bool]] = {}
         self.chars = chars
+        self.layers = layers  # text in a layer may be hidden
         self.view = view  # from page coordinates to those pdfplumber reports
         self.comparable = True
         self.positioned = True  # no glyph drawn yet since the position was set
@@ -184,7 +186,7 @@ class _Walker:
                 if marked:
                     marked.pop()
             elif op in SHOW_TEXT:
-                state.optional = always_optional or any(marked)
+                state.optional = always_optional or self.layers and any(marked)
                 if op == '"':
                     state.word_space, state.char_space = float(args[0]), float(args[1])
                 if op in "'\"":
@@ -258,8 +260,8 @@ class _Walker:
             elif op == "Do":
                 form = resources["/XObject"][str(args[0])]
                 if form.get("/Subtype") == "/Form":
-                    hidden = always_optional or any(marked) or "/OC" in form
-                    inner = replace(state, optional=hidden)
+                    optional = self.layers and (any(marked) or "/OC" in form)
+                    inner = replace(state, optional=always_optional or optional)
                     matrix = _matrix(form.get("/Matrix", IDENTITY))
                     inner.ctm = multiply(matrix, state.ctm)
                     self.walk(form, form.get("/Resources", resources), inner, (*path, index))
@@ -387,12 +389,26 @@ def _matrix(values: Any) -> Matrix:
     return (a, b, c, d, e, f)
 
 
+def hides_layers(catalog: dict) -> bool:
+    """Whether some layers are hidden when the PDF is opened, or are not even declared.
+
+    Then the layers may replace each other, such as one for each language. Without a hidden
+    one they only come from the program that made the PDF, and their text is ordinary text.
+    """
+    layers = resolve1(catalog.get("OCProperties"))
+    if not layers:
+        return True
+    start = resolve1(layers.get("D")) or {}
+    normal = getattr(resolve1(start.get("BaseState")), "name", "ON") == "ON"
+    return bool(resolve1(start.get("OFF"))) or not normal
+
+
 def read_page(plumber_page: Any, page: pikepdf.Page) -> PageContent:
     """Read one page. Raises UnsupportedPage if it cannot be edited safely."""
     chars = plumber_page.chars
     view = upright_view(page.mediabox, plumber_page.rotation)
     height = float(plumber_page.height)
-    walker = _Walker(chars, view, height)
+    walker = _Walker(chars, view, height, hides_layers(plumber_page.pdf.doc.catalog))
     try:
         walker.walk(page, page.resources, _State())
     except (KeyError, ValueError, IndexError, TypeError, pikepdf.PdfError) as error:

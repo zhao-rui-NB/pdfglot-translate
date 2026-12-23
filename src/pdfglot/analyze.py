@@ -63,6 +63,7 @@ ALGORITHM = re.compile(r"Algorithm \d+")
 NUMBER = re.compile(r"[-−–+±]?\d[\d.,]*[pnuµμmkKMG%]?")
 # Long words with such an end are ordinary words, also in capitals
 ENGLISH = re.compile(r"[A-Z]{4,}(?:[TS]ION|MENT|[AE]N(?:T|CE)|[AI]BLE|ING|ED)S?$")
+DESCRIBING = re.compile(r"(?<![A-Za-z])(?:[A-Za-z]?[a-z]{2,}|No\b)")  # not "Rd" or "STR"
 CAPTION = re.compile(  # but not a sentence such as "Figure 2 shows the"
     r"(?:Fig(?:ure|\.)?|Table) ?[A-Z]?\d(?!\S* [a-z]+ (?:the|an?|how)\b|\S* (?-i:[a-z]+s) )", re.I
 )
@@ -423,6 +424,9 @@ class _Page:
                 region = union(regions)
                 if short and widest >= 3 and (len(regions) >= 2 or self._is_head(region)):
                     self.take("table", Keep.COLUMNS, region, self.inside(region))
+                    has_head = regions[0][3] - regions[0][1] < 4 * self.size
+                    if widest <= 4:  # more columns mean a table of values
+                        self._find_entries(self.blocks[-1], regions[has_head:])
 
     def _has_short_texts(self, region: Box) -> bool:
         """Whether it can be part of a table, and not a list, a picture or a chapter."""
@@ -438,6 +442,33 @@ class _Page:
             if any(len(WORD.findall(x)) >= 7 for x in parts) or line.size > 1.15 * self.size:
                 return False
         return True
+
+    def _find_entries(self, table: Block, regions: list[Box]) -> None:
+        """Take the columns with descriptions out of a table. Every row stays by itself."""
+        rows = [
+            (region, _parts(line))
+            for region in regions
+            for line in table.lines
+            if centre_in(line.box, region)
+        ]
+        columns: dict[int, list[tuple[Box, Line]]] = {}
+        for region, parts in rows:
+            ends = [part.box[0] for part in parts[1:]] + [region[2]]
+            for part, end in zip(parts, ends, strict=True):
+                cell = (part.box[0], part.box[1], end - 0.5 * part.size, part.box[3])
+                columns.setdefault(round(part.box[0]), []).append((cell, part))
+        for column in columns.values():
+            words = [len(DESCRIBING.findall(part.text)) for _, part in column]
+            if 3 * sum(number >= 3 for number in words) < len(words):
+                continue  # names or values, of which only a few are long
+            for cell, part in column:
+                [block] = self.paragraphs([part], (cell[2], cell[2]))
+                if not block.keep and DESCRIBING.search(part.text):
+                    block.kind, block.cell = "cell", cell
+                    self.blocks.append(block)
+                    taken = {id(glyph) for glyph in part.glyphs}
+                    rest = [[g for g in x.glyphs if id(g) not in taken] for x in table.lines]
+                    table.lines = [make_line(x) for x in rest if any(g.text.strip() for g in x)]
 
     def _is_head(self, region: Box) -> bool:
         """Whether four or more names stand side by side, as above columns of numbers."""

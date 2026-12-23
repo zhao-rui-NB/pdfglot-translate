@@ -59,6 +59,14 @@ def test_names_between_two_lines_are_the_head_of_a_table(blocks, last, keep):
     assert kept(blocks(page), "Mean") == keep
 
 
+def test_every_description_between_lines_stays_in_its_row(blocks):
+    page = HEAD + rows(("A1", "Moved the small pump"), ("B2", "Closed the second valve"), y=134)
+    found = blocks(page + bar(28, 250, 162) + bar(28, 250, 145) + bar(28, 250, 118))
+    cells = [block.source for block in found if block.kind == "cell"]
+    assert cells == ["Moved the small pump", "Closed the second valve"]
+    assert kept(found, "Best") == kept(found, "A1") == Keep.COLUMNS
+
+
 def test_an_algorithm_is_kept_and_its_title_translated(blocks):
     steps = rows(("Require: size of the tank",), ("wait for the pump",), ("return",), y=134)
     page = show("Algorithm 1 How to fill a tank", 30, 150) + steps

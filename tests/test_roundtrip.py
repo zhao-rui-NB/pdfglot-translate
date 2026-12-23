@@ -67,6 +67,18 @@ def test_hidden_layer_stays_hidden(make_pdf, tmp_path):
     assert check.identical, check
 
 
+def test_text_in_a_layer_that_is_always_shown_is_ordinary_text(make_pdf, tmp_path):
+    def prepare(pdf, page):
+        layer = pdf.make_indirect(Dictionary(Type=Name.OCG, Name="Layer 1"))
+        page.obj.Resources.Properties = Dictionary(L=layer)
+        pdf.Root.OCProperties = Dictionary(OCGs=[layer], D=Dictionary(ON=[layer]))
+
+    content = "/OC /L BDC " + CASES["plain"] + " EMC"
+    [check] = roundtrip(make_pdf(content, prepare=prepare), tmp_path / "out.pdf")
+    assert 10 <= check.glyphs <= 11
+    assert check.identical, check
+
+
 INVISIBLE = {
     "covered": "BT /F1 12 Tf 20 50 Td (Secret) Tj ET 1 g 10 40 100 30 re f 0 g ",
     "clipped": "q 0 0 5 5 re W n BT /F1 12 Tf 20 50 Td (Secret) Tj ET Q ",
