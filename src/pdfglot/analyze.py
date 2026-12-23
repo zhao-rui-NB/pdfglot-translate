@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 import statistics
 from collections import Counter
-from itertools import groupby, pairwise
+from itertools import groupby, pairwise, permutations
 from typing import Any
 
 from .contents import LEADERS, find_entries
@@ -17,6 +17,7 @@ from .formulas import find_formulas
 from .geometry import centre_in, clusters, touches, union
 from .languages import HAN, has_han
 from .lines import (
+    HEADING_NUMBER,
     MARKER,
     all_bold,
     begins_sentence,
@@ -27,7 +28,9 @@ from .lines import (
     ink_of,
     is_new_line,
     is_symbol,
+    is_unfinished,
     label_ends,
+    make_line,
     make_lines,
     marker_length,
     mono_share,
@@ -56,8 +59,12 @@ from .stacks import join_stacks, shapes_in
 
 MATH_FONT = re.compile(r"math|cmmi|cmsy|cmex|symbolmt", re.I)
 WORD = re.compile(rf"[A-Za-z]{{2,}}|[{HAN}]")
+ALGORITHM = re.compile(r"Algorithm \d+")
+NUMBER = re.compile(r"[-−–+±]?\d[\d.,]*[pnuµμmkKMG%]?")
+# Long words with such an end are ordinary words, also in capitals
+ENGLISH = re.compile(r"[A-Z]{4,}(?:[TS]ION|MENT|[AE]N(?:T|CE)|[AI]BLE|ING|ED)S?$")
 CAPTION = re.compile(  # but not a sentence such as "Figure 2 shows the"
-    r"(?:Fig(?:ure|\.)?|Table) ?[A-Z]?\d(?!\S* [a-z]+ (?:the|an?|how)\b)", re.I
+    r"(?:Fig(?:ure|\.)?|Table) ?[A-Z]?\d(?!\S* [a-z]+ (?:the|an?|how)\b|\S* (?-i:[a-z]+s) )", re.I
 )
 SHORT = 3  # words; a heading such as "Run" cannot be translated without context
 NEAR = 3  # titles before and after a short one, which show what it is about
@@ -173,6 +180,35 @@ def cut_cells(lines: list[Line], cells: list[Box]) -> set[Box]:
     return found
 
 
+def between_links(links: list[Link]) -> list[Box]:
+    """Places between two links on the same level that lead to different targets."""
+    found = []
+    for left, right in permutations(links, 2):
+        (_, top, end, bottom), (start, y0, _, y1) = left.bbox, right.bbox
+        level = min(bottom, y1) - max(top, y0) > 0.5 * (bottom - top)
+        if level and -2 < start - end < bottom - top and _target(left) != _target(right):
+            middle = (start + end) / 2
+            found.append((middle, top, middle, bottom))
+    return found
+
+
+def _target(link: Link) -> str:
+    return str(link.annotation.get("/A") or link.annotation.get("/Dest"))
+
+
+def _parts(line: Line) -> list[Line]:
+    """Divide a line where there is more room between two words than in a sentence."""
+    parts: list[list[Glyph]] = [[]]
+    end = line.box[2]
+    for glyph in line.glyphs:
+        if glyph.text.strip():
+            if glyph.bbox[0] - end > 0.9 * glyph.size:
+                parts.append([])
+            end = glyph.bbox[2]
+        parts[-1].append(glyph)
+    return [make_line(part) for part in parts]
+
+
 class _Page:
     """Working state while the lines of one page are sorted into blocks."""
 
@@ -202,6 +238,7 @@ class _Page:
             for shape in bars
             if shape.bbox[3] - shape.bbox[1] < 2 and shape not in self.underlines
         ]
+        self.rules += [box for box in content.images if box[3] - box[1] < 2]
         self.blocks: list[Block] = []
         self.chips: list[Shape] = []
         self.areas: list[Box] = []  # coloured boxes that contain whole lines
@@ -359,6 +396,65 @@ class _Page:
                         table.lines = [x for x in table.lines if x not in block.lines]
                     elif self.with_parts and block.source:
                         table.parts.append(block)
+
+    def find_ruled(self) -> None:
+        """Tables and algorithms that have only level lines, all from one side to the other."""
+        level = sorted((x for x in self.rules if x[2] - x[0] > 8 * self.size), key=lambda x: x[1])
+        groups: list[list[Box]] = []
+        for rule in level:
+            for group in groups:
+                if max(abs(group[-1][0] - rule[0]), abs(group[-1][2] - rule[2])) < 1.5:
+                    if rule[1] - group[-1][1] > 2:
+                        group.append(rule)
+                    break
+            else:
+                groups.append([rule])
+        for group in groups:
+            parts = [(a[0] - 2, a[1], a[2] + 2, b[1]) for a, b in pairwise(group)]
+            x0, top, x1, _ = group[0]
+            near = (x0 - 2, top - 4 * self.size, x1 + 2, top)
+            for above, below in pairwise([near, *parts]):
+                if any(ALGORITHM.match(line.text) for line in self.inside(above)):
+                    if lines := self.inside(below):
+                        self.take("code", Keep.PROGRAM, union(x.box for x in lines), lines)
+            for short, run in groupby(parts, key=self._has_short_texts):
+                regions = list(run)
+                widest = max(map(self._columns, regions))
+                region = union(regions)
+                if short and widest >= 3 and (len(regions) >= 2 or self._is_head(region)):
+                    self.take("table", Keep.COLUMNS, region, self.inside(region))
+
+    def _has_short_texts(self, region: Box) -> bool:
+        """Whether it can be part of a table, and not a list, a picture or a chapter."""
+        lines = self.inside(region)
+        drawn = [x for x in self.content.shapes if centre_in(x.bbox, region)]
+        if not lines or any(not self._is_background(shape) for shape in drawn):
+            return False
+        for line in lines:
+            parts = [part.text.strip() for part in _parts(line)]
+            marker = MARKER.match(parts[0])
+            if marker and marker.end() < len(parts[0]) or CAPTION.match(line.text):
+                return False
+            if any(len(WORD.findall(x)) >= 7 for x in parts) or line.size > 1.15 * self.size:
+                return False
+        return True
+
+    def _is_head(self, region: Box) -> bool:
+        """Whether four or more names stand side by side, as above columns of numbers."""
+        parts = [part for line in self.inside(region) for part in _parts(line)]
+        return self._columns(region) >= 4 and all(len(WORD.findall(x.text)) <= 3 for x in parts)
+
+    def _is_background(self, shape: Shape) -> bool:
+        """A level line or the shade of a cell, rather than a part of a picture."""
+        height = shape.bbox[3] - shape.bbox[1]
+        return height <= 2 or shape.filled and not shape.curved and height < 4 * self.size
+
+    def _columns(self, region: Box) -> int:
+        """How many texts stand side by side in the fullest row."""
+        rows = Counter()
+        for line in self.inside(region):
+            rows[round(line.baseline)] += len(_parts(line))
+        return max(rows.values(), default=0)
 
     def find_fractions(self) -> None:
         known = {*self.underlines, *shapes_in(self.lines)}
@@ -544,7 +640,8 @@ class _Page:
                 running = last.box[2] - last.box[0] > max(LONG * last.size, 2 / 3 * usual)
                 ratio = ratios[line.size] if running else normal
                 if self._continues(group, line, ratio, lines):
-                    if is_new_line(group[-1], line, *(edges or self._edges(group[-1], lines))):
+                    limits = edges or self._edges(last, lines)
+                    if is_new_line(last, line, *limits, is_unfinished(last, line, lines)):
                         continue  # the author started a new line here
                     group.append(line)
                     break
@@ -586,6 +683,10 @@ class _Page:
             return False
         if self.area_of(line) != self.area_of(last) or self._rule_between(last, line):
             return False
+        numbers = [bool(NUMBER.fullmatch(x.text.strip())) for x in (last, line)]
+        apart = abs(line.box[0] - last.box[0]) > line.size
+        if apart and any(numbers) and has_words(line.text + " " + last.text):
+            return False  # a value at the axis of a chart, next to the title of the chart
         beside = [
             x.box[0]
             for x in lines
@@ -608,6 +709,13 @@ class _Page:
             return abs(line.box[0] - last.box[0]) < 0.8 * line.size
         if any(abs(line.box[0] - x) < 0.3 * line.size for x in label_ends(first)):
             return True  # the text hangs next to a label such as "Figure 2:"
+        if re.match(r"(?:Figure|Table) ", first.text) and not ended:
+            middles = [x.box[0] + x.box[2] for x in (last, line)]
+            if line.box[0] > last.box[0] + 1 and abs(middles[0] - middles[1]) < 0.6 * line.size:
+                return True  # both lines of the caption are centred
+        if HEADING_NUMBER.match(first.text) and len(first.text.split()) >= 10:
+            if abs(line.box[0] - first.box[0]) < 0.3 * line.size:
+                return True  # a paragraph with a number, which has a wide space behind it
         outdent = left - line.box[0]  # positive if the first line is indented
         return -0.8 * line.size < outdent < 3 * line.size and line.box[0] < last.box[2]
 
@@ -732,13 +840,24 @@ class _Page:
                 part.keep = part.keep or block.keep
 
     def find_names(self) -> None:
-        """One word in capitals is a name, unless the headings of the page are written so."""
+        """One word in capitals is a name, unless the headings of the page are written so.
+
+        A title that begins with a small letter, such as mstatus, is one as well.
+        """
         texts = [(b, without_tags(b.source)) for b in self.blocks if not b.keep and not b.cell]
+        spans = [span for block, _ in texts for span in block.spans.values()]
+        names = {span.text for span in spans if span.protected}
+        for block, _ in texts:
+            large = block.size > 1.15 * self.size or block.source in names
+            title = block.leader or block.kind == "heading" and large
+            if title and re.fullmatch(r"[a-z][a-z0-9_.]+", block.source):
+                block.keep = Keep.CODE
         if any(is_headline(text) for _, text in texts):
             return
         for block, text in texts:
-            names = lone_names(text)
-            if names and not all(name.lower() in STRESSED for name in names):
+            lone = lone_names(text)
+            words = [x for x in lone if x.lower() in STRESSED or ENGLISH.search(x)]
+            if lone and (len(words) < len(lone) or "()" in text):
                 block.keep = Keep.CODE
 
     def find_centred(self) -> None:
@@ -915,10 +1034,12 @@ def analyze(
     """
     size = body_size(glyphs)
     borders = upright_borders(plumber_page, 2.5 * size) + signs_in_text(content, size)
+    borders += between_links(content.links)
     page = _Page(content, glyphs, around.vocabulary, around.images, with_parts, borders)
     page.find_margins(around)
     page.find_backgrounds()
     page.find_tables(plumber_page)
+    page.find_ruled()
     page.find_figures()
     page.find_code_lines()
     page.find_contents()

@@ -23,6 +23,7 @@ BULLETS = rf"\-•◦▪‣●⚫⬤○■–—∙·①-⑳❶-❿◆◇★✧{
 MARKER = re.compile(
     rf"(\(?(?:\d{{1,2}}|[a-zA-Z]|[ivx]{{1,4}})[.)]|\[(?:\d{{1,2}}|[a-zA-Z])\]|\(cid:\d+\)|[{BULLETS}])(?=\s|$)|\*{{1,3}}(?=[^\s*])"
 )
+CHAPTER = re.compile(r"(\d+(?:\.\d+)*|[A-Z](?:\.\d+)*)\s+(?=[A-Z][A-Za-z]+)")
 HEADING_NUMBER = re.compile(r"(?:(?:\d+|[A-Z])(?:\.\d+)+\.?|\d+\.)(?=\s)")
 # Small words that sentences need but names, values and most table entries do not have
 SENTENCE = re.compile(
@@ -407,7 +408,11 @@ def cut_at_borders(row: list[Glyph], borders: Sequence[Box]) -> list[list[Glyph]
     for glyph in row:
         if glyph.text.strip():
             wide = last and glyph.bbox[0] - last.bbox[2] > BESIDE_BORDER * glyph.size
-            if wide and any(last.bbox[2] - 1 <= x0 and x1 <= glyph.bbox[0] + 1 for x0, x1 in near):
+            if wide and any(
+                last.bbox[2] - 1 <= x0 and x1 <= glyph.bbox[0] + 1
+                for x0, x1 in near
+                if x0 < x1 or last.text != ","
+            ):
                 parts.append([])
             last = glyph
         parts[-1].append(glyph)
@@ -526,6 +531,11 @@ def text_beside_label(lines: list[Line]) -> float:
         after = [x for x in label_ends(first)[:1] if before and x > before[0].bbox[2]]
         if after and after[0] - before[0].bbox[2] > 0.7 * first.size:
             return after[0] - first.box[0]
+        if number := CHAPTER.match(first.text):
+            ink = ink_of(first)
+            last, start = ink[number.end(1) - 1], ink[number.end(1)]
+            if start.bbox[0] - last.bbox[2] > 0.7 * first.size:
+                return start.bbox[0] - first.box[0]
     return 0
 
 
@@ -562,8 +572,13 @@ def end_with_next_word(last: Line, line: Line) -> float:
     return last.box[2] + end - ink[0].bbox[0] + 0.5 * line.size
 
 
-def is_new_line(last: Line, line: Line, longest: float, limit: float) -> bool:
-    """Whether the author started a new line although the first word had space before."""
+def is_new_line(
+    last: Line, line: Line, longest: float, limit: float, unfinished: bool = False
+) -> bool:
+    """Whether the author started a new line although the first word had space before.
+
+    Space at the end of a long line says nothing if its sentence is clearly ``unfinished``.
+    """
     word = last.text.split()[-1]
     if ADDRESS.fullmatch(line.text) and (
         ADDRESS.fullmatch(last.text)
@@ -579,12 +594,24 @@ def is_new_line(last: Line, line: Line, longest: float, limit: float) -> bool:
         return True
     if CASE.match(last.text) and CASE.match(line.text):
         return True  # the conditions beside a large brace
+    if unfinished:
+        return False
     needed = end_with_next_word(last, line)
     if needed + 2 * line.size < longest:
         return True
     # The space may end before the cell does, so look at the text as well
     ended = re.search(r"[.:;!?。：；！？]$", last.text) and not line.text[0].islower()
     return needed < limit and bool(ended or re.match(r"\w+ ?[=:] ", line.text))
+
+
+def is_unfinished(last: Line, line: Line, lines: list[Line]) -> bool:
+    """Whether a long line has nothing behind it, and its sentence goes on below."""
+    if not line.text[0].islower() or re.match(r"\w+ ?[=:] ", line.text):
+        return False
+    behind = any(
+        x.box[0] >= last.box[2] and abs(x.baseline - last.baseline) < 0.3 * last.size for x in lines
+    )
+    return len(last.text.split()) >= 8 and runs_on(last, line) and not behind
 
 
 def is_under(shape: Shape, glyph: Glyph) -> bool:

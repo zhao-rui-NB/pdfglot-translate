@@ -154,7 +154,7 @@ def roundtrip(source: Path, target: Path, pages: str | None = None) -> list[Page
             page = document.pdf.pages[number - 1]
             try:
                 content = read_page(plumber_page, page)
-                glyphs = visible_glyphs(plumber_page, page, content.glyphs)
+                glyphs = visible_glyphs(plumber_page, page, content)
                 check.glyphs = len(glyphs)
                 remove(document.pdf, page, glyphs)
                 canvas = Canvas(document.pdf, page, content)

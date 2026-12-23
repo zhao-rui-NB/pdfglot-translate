@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,16 +16,26 @@ import pdfplumber
 import pikepdf
 import pypdfium2 as pdfium
 from pikepdf import Array, Dictionary, Name
-from PIL import ImageChops
+from PIL import Image, ImageChops
 
 from .analyze import NEAR_MARGIN, analyze, in_margin, normalise
 from .check import SCALE, changed_outside, is_drawn, render
 from .font import Fonts
-from .geometry import rounded
+from .geometry import centre_in, rounded
 from .languages import is_english
 from .layout import Placed, place
 from .markup import words_of
-from .model import Around, Block, Box, Glyph, PageContent, PdfglotError, UnsupportedPage
+from .model import (
+    Around,
+    Block,
+    Box,
+    Glyph,
+    PageContent,
+    PdfglotError,
+    Shape,
+    Source,
+    UnsupportedPage,
+)
 from .reader import read_page
 from .workers import in_chunks, one_by_one, pack, unpack
 from .writer import Canvas, draw_placed, make_bilingual, move_links, remove
@@ -98,7 +108,7 @@ class Document:
         plumber_page, page = self.plumber.pages[number - 1], self.pdf.pages[number - 1]
         try:
             content = read_page(plumber_page, page)
-            glyphs = visible_glyphs(plumber_page, page, content.glyphs)
+            glyphs = visible_glyphs(plumber_page, page, content)
             around = self._neighbours.about(number)
             result.blocks = analyze(content, glyphs, plumber_page, around, with_parts=with_parts)
             result.content = content
@@ -204,25 +214,21 @@ def _put_back(obj: Any, before: dict[str, Any], *ignored: str) -> None:
         obj[key] = value
 
 
-def visible_glyphs(plumber_page: Any, page: pikepdf.Page, glyphs: list[Glyph]) -> list[Glyph]:
+def visible_glyphs(plumber_page: Any, page: pikepdf.Page, content: PageContent) -> list[Glyph]:
     """The glyphs that can be edited and really show up on the page.
 
     Text can also be covered, cut off or drawn in the colour of its background. Drawing
     it again on top would reveal it, so test on a copy what disappears without the text.
     """
-    editable = [glyph for glyph in glyphs if glyph.editable]
-    images = []
-    with pikepdf.new() as copy:
-        copy.pages.append(page)
-        for gone in ([], editable):
-            remove(copy, copy.pages[0], gone)
-            data = BytesIO()
-            copy.save(data)
-            with pdfium.PdfDocument(data.getvalue()) as document:
-                images.append(render(document, 0))
+    editable = [glyph for glyph in content.glyphs if glyph.editable]
+    images = [_without(page, gone) for gone in ([], editable)]
     change = ImageChops.difference(*images)
     corner = plumber_page.cropbox[:2]
     drawn = {glyph for glyph in editable if is_drawn(change, glyph, SCALE, corner)}
+    if below := covered_glyphs(drawn, content.shapes):
+        # The text above has changed the picture too, so remove only what may be hidden
+        change = ImageChops.difference(images[0], _without(page, list(below)))
+        drawn -= {glyph for glyph in below if not is_drawn(change, _middle(glyph), SCALE, corner)}
     # Spaces are never drawn, so they follow the text they belong to
     used = {(glyph.source.path, glyph.source.instruction) for glyph in drawn}
     return [
@@ -231,6 +237,39 @@ def visible_glyphs(plumber_page: Any, page: pikepdf.Page, glyphs: list[Glyph]) -
         if glyph in drawn
         or (glyph.text.isspace() and (glyph.source.path, glyph.source.instruction) in used)
     ]
+
+
+def _without(page: pikepdf.Page, glyphs: list[Glyph]) -> Image.Image:
+    """The picture of a page after some glyphs have been removed."""
+    with pikepdf.new() as copy:
+        copy.pages.append(page)
+        remove(copy, copy.pages[0], glyphs)
+        data = BytesIO()
+        copy.save(data)
+    with pdfium.PdfDocument(data.getvalue()) as document:
+        return render(document, 0)
+
+
+def _middle(glyph: Glyph) -> Glyph:
+    """The middle of a glyph. The end of a "g" may look out below the box that covers it."""
+    x0, y0, x1, y1 = glyph.bbox
+    rest = 0.25 * (y1 - y0)
+    return replace(glyph, bbox=(x0, y0 + rest, x1, y1 - rest))
+
+
+def covered_glyphs(glyphs: set[Glyph], shapes: list[Shape]) -> set[Glyph]:
+    """Glyphs that may be hidden, because an area was filled after they had been drawn."""
+
+    def order(source: Source) -> tuple[int, ...]:
+        return *source.path, source.instruction
+
+    return {
+        glyph
+        for shape in shapes
+        if shape.filled
+        for glyph in glyphs
+        if centre_in(glyph.bbox, shape.bbox) and order(glyph.source) < order(shape.source)
+    }
 
 
 class _Neighbours:

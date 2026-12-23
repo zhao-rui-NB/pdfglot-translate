@@ -66,7 +66,9 @@ SIMPLIFIED = _ChinesePrompts(
     "注意不需要翻译上文，也不要额外解释：\n{text}",
     "{} 翻译成 {}",
 )
-SENTENCE_END = re.compile(r"(?:(?<=[.!?])|(?<=[.!?]</b\d>))\s+(?=(?:<b\d+>)?(?:[A-Z]|<x\d+/>))")
+SENTENCE_END = re.compile(
+    r"(?<![A-Z]\.[A-Z]\.)(?:(?<=[.!?])|(?<=[.!?]</b\d>))\s+(?=(?:<b\d+>)?(?:[A-Z]|<x\d+/>))"
+)
 ABBREVIATION = re.compile(r"\b(?:al|cf|[Ee]qs?|[Ff]igs?|[Nn]os?|[Ss]ec|vs|e\.g|i\.e|[A-Z])\.$")
 MOST_FAILURES = 5  # in a row; after that the server is taken to be down
 TAG_HINT = " Keep tags such as <b1></b1> and <x1/> unchanged."

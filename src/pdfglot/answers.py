@@ -21,7 +21,9 @@ HEADLINE = re.compile(
 HIDDEN = 101  # first number for the tags of hidden names, above those of styles
 UNIT = r"(?:mm|cm|m|s|ms|us|[µμ]s|ns|Hz|kHz|MHz|V|mV|A|mA|[µμ]A|W|mW|[Bb]its?|[Bb]ytes?)"
 UNITS = re.compile(rf"[\d.]+{UNIT}")
-VOLTS = re.compile(r"(?<![\w.])\d+(?:\.\d+)? [mµμk]?[VAW](?![\w-])")  # units a model may leave out
+VOLTS = re.compile(  # units a model may leave out
+    r"(?<![\w.])\d+(?:\.\d+)? [mµμk]?(?:[VAW]|[VAU](?:rms|pp|p-p|pk|peak|dc|ac|DC|AC|RMS))(?![\w-])"
+)
 NUMBER_WORDS = re.compile(
     r"\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half|quarter|tenth|"
     r"first|second|third|once|twice|both|single|double|dual|hundred|thousand|million|"
