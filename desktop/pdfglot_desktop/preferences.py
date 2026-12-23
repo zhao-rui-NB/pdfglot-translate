@@ -8,6 +8,7 @@ import sys
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
+from pdfglot.languages import LANGUAGES
 from pdfglot.translate import Settings
 
 
@@ -32,8 +33,7 @@ class Preferences:
     url: str = Settings.url
     model: str = ""  # empty: the only one that is loaded
     workers: int = 0  # texts to translate at the same time, 0: as many as the server takes
-    source: str = "en"  # languages, see pdfglot.languages
-    target: str = "zh-TW"
+    target: str = "zh-TW"  # language, see pdfglot.languages
     glossary: str = ""
     guided: bool = False  # whether the guide of the first start is done
     recent: list[str] = field(default_factory=list)
@@ -51,6 +51,8 @@ class Preferences:
             value = data.get(item.name) if isinstance(data, dict) else None
             if type(value) is type(getattr(result, item.name)):
                 setattr(result, item.name, value)
+        if result.target not in LANGUAGES:  # older versions could also translate into English
+            result.target = cls.target
         return result
 
     def save(self, path: Path) -> None:

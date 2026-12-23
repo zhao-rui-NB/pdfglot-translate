@@ -9,7 +9,7 @@ from unicodedata import combining
 
 from .font import can_draw
 from .geometry import centre_in
-from .languages import HAN, has_han, is_han
+from .languages import HAN, has_han
 from .lines import ADDRESS, PRIVATE, SENTENCE, is_lowered, is_raised, is_under
 from .model import SECTIONS, STRESSED, Block, Glyph, Line, Link, Shape, Span
 
@@ -58,7 +58,7 @@ def join_lines(lines: list[Line], vocabulary: set[str]) -> list[tuple[str, Glyph
                     if head[1].islower() or head[1].isupper() or whole in vocabulary:
                         pieces.pop()
             elif not (pieces[-1][1] and pieces[-1][1].mono and before[-1] in "/_-="):
-                if not before.endswith("-") and not (is_han(before[-1]) and is_han(line.text[0])):
+                if not before.endswith("-"):
                     pieces.append((" ", None))
         pieces += line.pieces
     return pieces
@@ -301,8 +301,7 @@ def without_tags(source: str) -> str:
 def ordinary_words(block: Block) -> list[str]:
     """Words that are not names such as RP2040, clk_sys or GPIO."""
     text = without_tags(block.source)
-    english = re.findall(r"(?<![\w/.-])[A-Za-z]?[a-z]+(?![\w/]|[.-]\w)", text)
-    return english + re.findall(rf"[{HAN}]{{1,2}}", text)  # most Chinese words have two letters
+    return re.findall(r"(?<![\w/.-])[A-Za-z]?[a-z]+(?![\w/]|[.-]\w)", text)
 
 
 def has_words(text: str) -> bool:
@@ -334,5 +333,5 @@ def is_headline(text: str) -> bool:
 def is_sentence(block: Block) -> bool:
     """Whether a text in a table describes something, unlike a name or a short term."""
     words = ordinary_words(block)
-    small = any(SENTENCE.fullmatch(w) or is_han(w[0]) for w in words)
+    small = any(SENTENCE.fullmatch(w) for w in words)
     return not block.keep and len(words) >= 5 and small

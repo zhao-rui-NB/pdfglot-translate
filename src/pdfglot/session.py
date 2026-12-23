@@ -131,7 +131,7 @@ class Session:
         self._texts: dict[tuple[str, str], str] = {}
         with source.open("rb") as file:
             self.digest = hashlib.file_digest(file, "sha256").hexdigest()
-        name = f"{self.digest[:20]}.{settings.source.code}.{settings.target.code}.json"
+        name = f"{self.digest[:20]}.en.{settings.target.code}.json"
         self.path = folder / name
         self._load()
 
@@ -199,7 +199,7 @@ class Session:
             self._make_room()
             return self.pages[number]
         with clear_errors():
-            result = self.document.recognise(number, self.settings.source, with_parts=True)
+            result = self.document.recognise(number, with_parts=True)
         return self._add(result)
 
     def _add(self, result: PageResult) -> _Page:
@@ -532,7 +532,7 @@ class Session:
         prepared = {n: self._prepare(n) for n in translated if n in self.pages}
         others = [number for number in translated if number not in prepared]
         with clear_errors():
-            for result in self.document.recognise_all(others, self.settings.source, True):
+            for result in self.document.recognise_all(others, True):
                 self._add(result)
                 prepared[result.number] = self._prepare(result.number)
                 yield len(prepared), len(translated)
@@ -634,5 +634,5 @@ def _find(
     return None
 
 
-def settings_for(source: str, target: str, **others: Any) -> Settings:
-    return Settings(source=LANGUAGES[source], target=LANGUAGES[target], **others)
+def settings_for(target: str, **others: Any) -> Settings:
+    return Settings(target=LANGUAGES[target], **others)

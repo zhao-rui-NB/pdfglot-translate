@@ -120,7 +120,7 @@ def test_the_editor_and_the_page_stay(app, make_pdf):
     app.go_to(2)
     now = app.tab.position
     zoom, page = now.zoom, now.page
-    app.set_source("zh-CN")  # the document is opened again
+    app.set_language("zh-CN")  # the document is opened again
     wait(app, lambda: app.viewer and app.tab.pages)
     settle(app)
     assert (app.tab.position.zoom, app.tab.position.page) == (zoom, page) and page > 1

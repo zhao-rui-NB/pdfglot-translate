@@ -10,9 +10,9 @@ from pathlib import Path
 
 from . import __version__
 from .client import KEY_VARIABLE, check_key, is_exposed
-from .document import PageResult
+from .document import Document, PageResult
 from .languages import LANGUAGES, TESTED
-from .model import Keep, PdfglotError
+from .model import PdfglotError
 from .pipeline import inspect, roundtrip, translate
 from .progress import progress_path
 from .report import make_report
@@ -40,21 +40,12 @@ def add_file_options(command: argparse.ArgumentParser, suffix: str) -> None:
     command.add_argument("--pages", help="for example 8-10,21 (default: all pages)")
 
 
-def add_source_option(command: argparse.ArgumentParser) -> None:
-    command.add_argument(
-        "--source",
-        choices=LANGUAGES,
-        default="en",
-        help="language of the PDF: %(choices)s (default: %(default)s)",
-    )
-
-
 def add_translation_options(command: argparse.ArgumentParser) -> None:
     command.add_argument(
         "--target",
         choices=LANGUAGES,
         default="zh-TW",
-        help="language to translate into (default: %(default)s)",
+        help="language to translate into: %(choices)s (default: %(default)s)",
     )
     command.add_argument("--model", help="default: the only text model the server offers")
     command.add_argument(
@@ -82,13 +73,17 @@ def show(text: str) -> None:
         print(f"\r{text:<40}", end="", file=sys.stderr, flush=True)
 
 
-def warn_about_text(results: list[PageResult], source: str) -> None:
+def warn_about_language(path: Path) -> None:
+    with Document(path) as document:
+        if not document.is_english():
+            print("warning: this PDF does not seem to be English", file=sys.stderr)
+            print("Only English is translated. Other text stays or becomes wrong.", file=sys.stderr)
+
+
+def warn_about_text(results: list[PageResult]) -> None:
     blocks = [b for r in results for b in r.blocks]
     if not any(b.lines for b in blocks) and not any(r.skipped for r in results):
         print("no text found, these may be scanned pages (there is no OCR)", file=sys.stderr)
-    other = sum(b.keep == Keep.LANGUAGE for b in blocks)
-    if other > sum(not b.keep for b in blocks):
-        print(f"most of the text is not in the language {source!r}, see --source", file=sys.stderr)
 
 
 def ask_key() -> str:
@@ -104,12 +99,10 @@ def show_progress_file(output: Path) -> None:
 
 
 def run_translate(args: argparse.Namespace, output: Path) -> int:
-    if args.source == args.target:
-        raise PdfglotError("--source and --target are the same language")
-    pair = f"{args.source} → {args.target}"
-    if (args.source, args.target) not in TESTED:
-        pair += "（這個組合還沒有用實際文件測試過）"
-        print(f"{args.source} to {args.target} has not been tested yet", file=sys.stderr)
+    language = args.target
+    if args.target not in TESTED:
+        language += "（還沒有用實際文件測試過）"
+        print(f"translating into {args.target} has not been tested yet", file=sys.stderr)
     settings = Settings(
         url=args.url,
         model=args.model,
@@ -117,7 +110,6 @@ def run_translate(args: argparse.Namespace, output: Path) -> int:
         ask_key=ask_key if sys.stdin and sys.stdin.isatty() else None,
         workers=args.workers,
         glossary=load_glossary(args.glossary) if args.glossary else {},
-        source=LANGUAGES[args.source],
         target=LANGUAGES[args.target],
     )
     if settings.key and is_exposed(args.url):
@@ -125,16 +117,17 @@ def run_translate(args: argparse.Namespace, output: Path) -> int:
     report = output.with_suffix(".report.md")
     if report.exists():
         raise PdfglotError(f"the report already exists, choose another name: {report}")
+    warn_about_language(args.input)
     results = translate(
         args.input, output, args.pages, settings, args.mode == "bilingual", progress=show
     )
     model = args.model or "LM Studio 目前載入的模型"
-    report.write_text(make_report(results, args.input.name, model, pair), encoding="utf-8")
+    report.write_text(make_report(results, args.input.name, model, language), encoding="utf-8")
     show("")
     placed = sum(len(r.placed) for r in results)
     failed = sum(bool(b.problem) for r in results for b in r.blocks)
     print(f"{placed} blocks translated, {failed} left as they were")
-    warn_about_text(results, args.source)
+    warn_about_text(results)
     print(output)
     print(report)
     if progress_path(output).exists():
@@ -147,7 +140,8 @@ def run_translate(args: argparse.Namespace, output: Path) -> int:
 
 
 def run_inspect(args: argparse.Namespace, output: Path) -> int:
-    results = inspect(args.input, output, args.pages, show, LANGUAGES[args.source])
+    warn_about_language(args.input)
+    results = inspect(args.input, output, args.pages, show)
     show("")
     for result in results:
         if result.skipped:
@@ -155,7 +149,7 @@ def run_inspect(args: argparse.Namespace, output: Path) -> int:
         else:
             kept = sum(bool(b.keep) for b in result.blocks)
             print(f"page {result.number}: translate {len(result.blocks) - kept}, keep {kept}")
-    warn_about_text(results, args.source)
+    warn_about_text(results)
     print(output)
     return 0
 
@@ -185,14 +179,14 @@ COMMANDS = [
         "translate a PDF",
         ".<target>.pdf",
         run_translate,
-        [add_source_option, add_translation_options],
+        [add_translation_options],
     ),
     (
         "inspect",
         "mark what would be translated, without a model",
         ".inspect.pdf",
         run_inspect,
-        [add_source_option],
+        [],
     ),
     (
         "roundtrip",

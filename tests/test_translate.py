@@ -8,7 +8,7 @@ from pikepdf import Array, Dictionary, Name
 from conftest import PAGE, add_fonts
 from pdfglot.answers import find_problem, tidy, use_local_words
 from pdfglot.cli import main
-from pdfglot.languages import LANGUAGES
+from pdfglot.languages import LANGUAGES, is_english
 from pdfglot.model import PdfglotError
 from pdfglot.pipeline import inspect, translate
 from pdfglot.reader import BOLD_FONT
@@ -221,12 +221,12 @@ def test_field_names_are_not_sent_to_the_model(make_pdf, tmp_path):
 
 
 def test_language_settings():
-    source, target = LANGUAGES["zh-CN"], LANGUAGES["zh-TW"]
-    assert find_problem("升压输入引脚", "升壓輸入引腳", target) is None
-    assert "簡體字" in find_problem("升压输入引脚", "升压輸入引腳", target)
-    assert "繁體字" in find_problem("boost input", "升壓输入", source)
-    assert "中文" in find_problem("升压输入引脚", "升压 input", LANGUAGES["en"])
-    assert use_local_words("寄存器", [], source) == "寄存器"
+    simplified = LANGUAGES["zh-CN"]
+    assert find_problem("boost input", "升壓輸入") is None
+    assert "簡體字" in find_problem("boost input", "升压輸入")
+    assert find_problem("boost input", "升压输入", simplified) is None
+    assert "繁體字" in find_problem("boost input", "升壓输入", simplified)
+    assert use_local_words("寄存器", [], simplified) == "寄存器"
     assert "日文" in find_problem("lockout with hysteresis", "鎖定與ヒステリシス")
 
 
@@ -237,10 +237,30 @@ def test_units_and_dates_may_be_translated():
     assert find_problem("PIN CONNECTION (top view)", "接腳圖（上視圖）") is None
 
 
-def test_same_language_is_refused(make_pdf, tmp_path, capsys):
-    arguments = ["translate", str(make_pdf("")), "-o", str(tmp_path / "o.pdf")]
-    assert main([*arguments, "--source", "zh-TW"]) == 2
-    assert "same language" in capsys.readouterr().err
+ENGLISH = "The board reads the values of the sensor and sends them to the computer. " * 10
+GERMAN = "Die Platine liest alle Werte des Sensors und sendet sie an den Computer. " * 10
+
+
+@pytest.mark.parametrize(
+    ("text", "english"),
+    [
+        (ENGLISH, True),
+        (GERMAN, False),
+        ("這顆晶片的 VCC 接到 GPIO 3，再用 SPI 讀取數值。" * 20, False),
+        (ENGLISH + "台灣積體電路", True),
+        ("GPIO 3 VCC", True),  # too short to say anything
+        ("", True),
+    ],
+)
+def test_other_languages_are_noticed(text, english):
+    assert is_english(text) is english
+
+
+def test_a_warning_about_other_languages(make_pdf, tmp_path, capsys):
+    lines = "".join(f"BT /F1 9 Tf 20 {180 - 12 * n} Td ({GERMAN[:74]}) Tj ET\n" for n in range(12))
+    for text, name in ((lines, "a"), (lines.replace(GERMAN[:74], ENGLISH[:73]), "b")):
+        assert main(["inspect", str(make_pdf(text)), "-o", str(tmp_path / f"{name}.pdf")]) == 0
+        assert ("does not seem to be English" in capsys.readouterr().err) is (name == "a")
 
 
 def test_old_layouts(make_pdf, tmp_path):

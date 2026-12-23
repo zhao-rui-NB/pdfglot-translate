@@ -187,7 +187,7 @@ class Keep(StrEnum):
     CODE = "只有編號、代號或符號"
     SYNTAX = "指令的寫法"
     UNCHANGED = "名稱或公式，模型沒有更動"
-    LANGUAGE = "不是原文的語言"
+    LANGUAGE = "不是英文"
     UNREADABLE = "有無法辨識的字元"
     TURNED = "旋轉的文字"
 
