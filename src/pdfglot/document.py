@@ -147,7 +147,7 @@ class Document:
         pages = []
         for result in results:
             boxes = [b.box for b, _ in result.placed] + [p.box for _, p in result.placed]
-            boxes += [bar.bbox for b, _ in result.placed for bar in b.underlines]
+            boxes += [bar.bbox for b, _ in result.placed for bar in b.bars]
             corner = self.plumber.pages[result.number - 1].cropbox[:2]
             pages.append((result.number - 1, boxes, corner))
         with TemporaryDirectory() as folder:
@@ -164,8 +164,8 @@ class Document:
 
         The writer never changes an object of the file itself. It gives a page new objects.
         """
-        root = dict(self.pdf.Root.items())
-        pages = [(page.obj, dict(page.obj.items())) for page in self.pdf.pages]
+        root = _entries(self.pdf.Root)
+        pages = [(page.obj, _entries(page.obj)) for page in self.pdf.pages]
         try:
             yield
         finally:
@@ -185,6 +185,11 @@ def _recognise_part(
     """Runs in another process."""
     with Document(source) as document:
         return pack([document.recognise(number, language, with_parts) for number in numbers])
+
+
+def _entries(obj: Any) -> dict[str, Any]:
+    """Without those that refer to a missing object. They mean the same as no entry."""
+    return {key: value for key, value in obj.items() if value is not None}
 
 
 def _put_back(obj: Any, before: dict[str, Any], *ignored: str) -> None:
@@ -295,7 +300,7 @@ def put_translation(pdf: pikepdf.Pdf, page: pikepdf.Page, result: PageResult, fo
     boxes = {
         shape for block, _ in result.placed for span in block.spans.values() for shape in span.boxes
     }
-    boxes.update(bar for block, _ in result.placed for bar in block.underlines)
+    boxes.update(bar for block, _ in result.placed for bar in block.bars)
     remove(pdf, page, glyphs, boxes)
     canvas = Canvas(pdf, page, result.content)
     draw_placed(canvas, [placed for _, placed in result.placed], fonts)

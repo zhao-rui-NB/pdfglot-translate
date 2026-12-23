@@ -30,6 +30,7 @@ STROKE_COLOURS = {"G", "RG", "K", "CS", "SC", "SCN"}
 BOLD_FONT = re.compile(r"bold|black|heavy|demi|(?:cm|sf|ec)bx|medi(?:ital)?$", re.I)
 MONO_FONT = re.compile(r"mono|courier|consol|menlo|typewriter|cmtt|inconsolata", re.I)
 POSITION_TOLERANCE = 0.5  # points
+UNNAMED = (b"\x7f", b"\x81", b"\x8d", b"\x8f", b"\x90", b"\x9d")
 
 
 @dataclass
@@ -97,6 +98,21 @@ def symbol_text(font: Any, code: bytes) -> str | None:
     if name != "Symbol" or "/ToUnicode" in font or "/Encoding" in font or len(code) != 1:
         return None
     return SYMBOL.get(code[0])
+
+
+def is_unnamed_bullet(font: Any, code: bytes, text: str) -> bool:
+    """Codes without a character in the Windows alphabet show a bullet."""
+    return (
+        text.startswith("(cid:") and code in UNNAMED and font.get("/Encoding") == "/WinAnsiEncoding"
+    )
+
+
+def own_width(font: Any, code: bytes) -> float:
+    """The width that the font gives for a code, which pdfplumber ignores for common fonts."""
+    try:
+        return float(font.Widths[code[0] - int(font.FirstChar)]) / 1000
+    except (AttributeError, IndexError, KeyError):
+        return 0
 
 
 def split_codes(font: Any, data: bytes) -> list[bytes]:
@@ -172,7 +188,8 @@ class _Walker:
                 if points and op != "n":
                     box = bounds(points)
                     source = Source(path, index, 0)
-                    self.shapes.append(Shape(box, op in FILLS, curved, state.paint, source))
+                    paint = state.paint if op in FILLS else self._outlined(state)
+                    self.shapes.append(Shape(box, op in FILLS, curved, paint, source))
                 points, curved = [], False
             elif op == "q":
                 stack.append(replace(state))
@@ -243,21 +260,26 @@ class _Walker:
                 char = self.chars[len(self.glyphs)]
                 mono, bold = self._look(state.font, char["fontname"])
                 width = char["adv"] / (state.size * state.scale)
+                text, missing = symbol_text(state.font, code) or char["text"], 0
+                if is_unnamed_bullet(state.font, code, text):
+                    text = "•"
+                    missing = 0 if width else own_width(state.font, code)
+                    width += missing
                 spacing = state.char_space + (state.word_space if code == b" " else 0)
                 local = (state.scale, 0, 0, 1, 0, state.rise)
                 matrix = multiply(multiply(local, tm), state.ctm)
                 dx, dy = self._offset(char, matrix, state)
                 self.glyphs.append(
                     Glyph(
-                        text=symbol_text(state.font, code) or char["text"],
+                        text=text,
                         bbox=(
                             char["x0"] + dx,
                             char["top"] - dy,
-                            char["x1"] + dx,
+                            char["x1"] + dx + missing * state.size * abs(matrix[0]),
                             char["bottom"] - dy,
                         ),
                         origin=to_display(0, 0, matrix, self.view, self.height),
-                        upright=char["upright"],
+                        upright=char["upright"] and abs(char["matrix"][0]) > abs(char["matrix"][1]),
                         font_name=char["fontname"],
                         code=code,
                         font=state.font,

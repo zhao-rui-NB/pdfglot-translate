@@ -104,7 +104,7 @@ def server():
             prompt = body["messages"][0]["content"]
             prompts.append(prompt)
             text = prompt.split("\n")[-1]
-            words = re.findall(r"</?b\d+>|<x\d+/>|\S*\d\S*|[A-Za-z]+|\S", text)
+            words = re.findall(r"</?b\d+>|<x\d+/>|\S*\d\S*(?: [mk]?[VAW]\b)?|[A-Za-z]+|\S", text)
             answer = "".join("譯" if w.isalpha() and w.isascii() else w for w in words)
             answer = Handler.reply or answer
             self._send({"choices": [{"message": {"content": answer}}]})

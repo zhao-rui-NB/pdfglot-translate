@@ -22,7 +22,7 @@ SIGNED_NAMES = re.compile(rf"{SIGNED}(?: {SIGNED})*")
 NOT_A_NAME = re.compile(
     r"(?:\w+ing|all|each|every|see|use|both|other|some|any|new|only|most|your|our|its|no) ", re.I
 )
-UNREADABLE = re.compile(r"\(cid:\d+\)|\ufffd")
+UNREADABLE = re.compile(r"\(cid:\d+\)|[\ufffd\x00-\x08\x0e-\x1f]")
 # How a command is written, such as "git clone <address>"
 PLACEHOLDER = re.compile(r"<[a-z][\w ]{0,30}>")
 FUNCTIONS = r"(?:abs|min|max|log|ln|exp|sin|cos|tan|sqrt|mod|div|round|floor|ceil|int)"
@@ -85,6 +85,13 @@ def is_notice(text: str) -> bool:
     return bool(names) and not has_words(text)
 
 
+def without_names(text: str, pieces: list[tuple[str, Glyph | None]]) -> str:
+    """The text without names with a subscript, and without divisions as in "(2 V/div)"."""
+    for match in reversed(find_names(lowered_names(pieces), text)):
+        text = text[: match.start()] + " " + text[match.end() :]
+    return re.sub(r"/ ?[Dd]iv\b", " ", text)
+
+
 def fixed_parts(pieces: list[tuple[str, Glyph | None]]) -> dict[int, int]:
     """Pieces that look right only as they are, each with the number of its part.
 
@@ -135,16 +142,30 @@ def lowered_names(pieces: list[tuple[str, Glyph | None]]) -> dict[str, list[list
     found: dict[str, list[list[Glyph]]] = {}
     text, glyphs = "", []
     for part, glyph in [*pieces, (" ", None)]:
-        low = glyph is not None and is_lowered(glyph)
-        if glyphs and is_lowered(glyphs[-1]) and not low:
-            if not is_lowered(glyphs[0]):
-                found.setdefault(text, []).append(glyphs)
-            text, glyphs = "", []
-        if glyph is None or not (low or re.fullmatch(r"\w", part)) or is_raised(glyph):
-            text, glyphs = "", []
+        if glyph is None or glyph.stack or is_raised(glyph):  # a stack stays in one piece anyway
+            inside = False
+        elif glyphs and (is_lowered(glyph) or _is_small_capital(glyph, part, glyphs[0])):
+            inside = True
+        elif any(is_lowered(g) or g.size < 0.8 * glyphs[0].size for g in glyphs):
+            inside = bool(re.fullmatch(r"[A-Z0-9_]", part))  # as in VCC_SPI, with a small CC
         else:
+            inside = bool(re.fullmatch(r"\w", part)) and not is_lowered(glyph)
+        if inside:
             text, glyphs = text + part, [*glyphs, glyph]
+            continue
+        first = glyphs[0] if glyphs else None
+        if any(is_lowered(g) or g.size < 0.8 * first.size for g in glyphs):
+            found.setdefault(text, []).append(glyphs)
+        text, glyphs = "", []
+        if glyph and re.fullmatch(r"\w", part) and not (glyph.stack or is_raised(glyph)):
+            if not is_lowered(glyph):
+                text, glyphs = part, [glyph]
     return found
+
+
+def _is_small_capital(glyph: Glyph, text: str, first: Glyph) -> bool:
+    """Some programs write the index of a name in small capitals, on the line of the name."""
+    return glyph.size < 0.8 * first.size and bool(re.fullmatch(r"[A-Z0-9]", text))
 
 
 def find_names(names: Iterable[str], text: str) -> list[re.Match]:
@@ -158,8 +179,10 @@ def is_formula(text: str) -> bool:
     if not re.search(r"[=≤≥≈<>]", text) or re.search(r"[A-Z]{4,} [A-Z]{4,}", text):
         return False
     rest = re.sub(rf"\b(?:{FUNCTIONS}|{QUANTITY})\b|\w*[\d_]\w*", " ", text)
+    # Names that touch an operator, and the words between a formula and its condition
+    rest = re.sub(r"\w+(?=[(*∗+])|(?<=[*∗+])\w+|^where\b|\b(?:for|if|and)\b", " ", rest)
     words = re.findall(r"[a-z]{3,}|[A-Z][a-z]{3,}", " ".join(re.findall(r"[A-Za-z]+", rest)))
-    calculates = re.search(r"[*×/+−≤≥≈]|\d ?- ?\d|\) ?- ?|- ?\(", text)
+    calculates = re.search(r"[*∗×/+−≤≥≈]|\d ?- ?\d|\) ?- ?|- ?\(|= ?\w+\(", text)
     return bool(calculates) and len(words) <= (1 if re.match(r"[A-Z][a-z]+ =", text) else 0)
 
 
@@ -181,12 +204,16 @@ def make_markup(
 
     fixed = fixed_parts(pieces)
     drawn = [
-        [bar for bar in underlines if glyph and text.strip() and is_under(bar, glyph)]
+        [b for b in underlines if glyph and not glyph.stack and text.strip() and is_under(b, glyph)]
         for text, glyph in pieces
     ]
-    block.underlines = list(dict.fromkeys(bar for bars in drawn for bar in bars))
+    stacks = dict.fromkeys(glyph.stack for _, glyph in pieces if glyph and glyph.stack)
+    in_stacks = [shape for stack in stacks for shape in stack.shapes]
+    block.bars = list(dict.fromkeys([*(bar for bars in drawn for bar in bars), *in_stacks]))
 
     def look(index: int, text: str, glyph: Glyph) -> tuple:
+        if glyph.stack:
+            return True, False, "", False, None, False, id(glyph.stack)
         if index in fixed:
             return (
                 True,
@@ -244,7 +271,10 @@ def make_markup(
         if key != normal and mixed and NAME.fullmatch(text) and text.lower() not in STRESSED:
             protected = True  # bold or coloured, so it is a field or register, not a word
         span = Span(ink, text, protected, key[1], ink[0].paint, link)
-        span.underline = next((b for b in block.underlines if is_under(b, ink[0])), None)
+        span.stack = ink[0].stack
+        if not span.stack:
+            under = (b for b in block.bars if b not in in_stacks and is_under(b, ink[0]))
+            span.underline = next(under, None)
         span.boxes = [c for c in chips if any(centre_in(g.bbox, c.bbox) for g in ink)]
         first = first or span
         if key == normal or (not protected and not re.search(r"\w", text)):

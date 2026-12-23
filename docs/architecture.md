@@ -11,6 +11,7 @@ and draws new text on top. Everything else keeps its original instructions.
 | `lines.py` | Puts glyphs together to lines; tells how a line starts and ends |
 | `analyze.py` | Paragraphs, headings and lists; finds sentences in table cells; marks code and figure text |
 | `contents.py` | Finds the titles, dots and page numbers in a table of contents |
+| `stacks.py` | Keeps fractions, roots and bars over names in a sentence together as one piece |
 | `formulas.py` | Finds formulas with fractions, which stay as they are |
 | `markup.py` | Text of a block as the model gets it, with tags instead of styles |
 | `client.py` | Requests to the model server: key, retries, options a model does not accept |

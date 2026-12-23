@@ -19,6 +19,7 @@ from .languages import HAN, LANGUAGES, Language, has_han, is_han
 from .lines import (
     MARKER,
     all_bold,
+    begins_sentence,
     content_start,
     drawn_bullets,
     end_with_next_word,
@@ -44,14 +45,17 @@ from .markup import (
     join_lines,
     make_markup,
     ordinary_words,
+    without_names,
     without_tags,
 )
 from .model import Around, Block, Box, Glyph, Keep, Line, Link, PageContent, Shape
+from .stacks import join_stacks, shapes_in
 
 MATH_FONT = re.compile(r"math|cmmi|cmsy|cmex|symbolmt", re.I)
 WORD = re.compile(rf"[A-Za-z]{{2,}}|[{HAN}]")
 SHORT = 3  # words; a heading such as "Run" cannot be translated without context
 NEAR = 3  # titles before and after a short one, which show what it is about
+LONG = 15  # letter sizes; shorter lines are labels or entries rather than running text
 MARGIN = 0.09  # share of the page height where running headers and footers sit
 NEAR_MARGIN = 0.15  # some sit further inside, but so do many headings
 
@@ -75,6 +79,16 @@ def upright_borders(plumber_page: Any, least: float) -> list[Box]:
         else:
             found.append((x, top, x, bottom))
     return [box for box in found if box[3] - box[1] >= least]
+
+
+def signs_in_text(content: PageContent, size: float) -> list[Box]:
+    """Drawings as high as a line of text, such as the logo of a certificate in a heading."""
+    found = [union(s.bbox for s in group) for group in clusters(content.shapes, 1)]
+    return [
+        box
+        for box in [*found, *content.images]
+        if 0.7 * size < box[3] - box[1] < 3 * size and 0.7 * size < box[2] - box[0] < 5 * size
+    ]
 
 
 def is_white(shape: Shape) -> bool:
@@ -174,7 +188,16 @@ class _Page:
         self.size = body_size(glyphs)
         upright = [g for g in glyphs if g.upright]
         self.lines = make_lines(drawn_bullets(upright), borders)
-        self.underlines = find_underlines(content.shapes, self.lines)
+        self.lines = join_stacks(self.lines, content.shapes)
+        self.typed = bool(self.lines) and mono_share(self.lines) > 0.5
+        in_formulas = shapes_in(self.lines)
+        bars = [shape for shape in content.shapes if shape not in in_formulas]
+        self.underlines = find_underlines(bars, self.lines)
+        self.rules = [
+            shape.bbox
+            for shape in bars
+            if shape.bbox[3] - shape.bbox[1] < 2 and shape not in self.underlines
+        ]
         self.blocks: list[Block] = []
         self.chips: list[Shape] = []
         self.areas: list[Box] = []  # coloured boxes that contain whole lines
@@ -185,7 +208,23 @@ class _Page:
         self.blocks.append(Block(kind, region, lines, keep))
 
     def inside(self, region: Box) -> list[Line]:
-        return [line for line in self.lines if centre_in(line.box, region)]
+        """The lines in a region, without the end of a paragraph that stands beside it."""
+        beside = [
+            x
+            for x in self.lines
+            if region[1] < (x.box[1] + x.box[3]) / 2 < region[3] and x.box[2] > region[2] + x.size
+            if not centre_in(x.box, region) and len(x.text) > LONG
+        ]
+        return [
+            line
+            for line in self.lines
+            if centre_in(line.box, region)
+            and not any(
+                abs(line.box[0] - x.box[0]) < 0.8 * line.size > 4 * abs(line.size - x.size)
+                and 0.8 * line.size < line.baseline - x.baseline < 1.4 * line.size
+                for x in beside
+            )
+        ]
 
     def find_backgrounds(self) -> None:
         """Tell boxes behind single words from boxes around whole lines, and find code."""
@@ -287,7 +326,7 @@ class _Page:
                 glyphs = [g for g in glyphs if g not in inside]
                 # Text of neighbouring cells may be close enough to look like one line
                 column = columns.setdefault((round(cell[0]), round(cell[2])), [])
-                column.append((cell, make_lines(inside)))
+                column.append((cell, join_stacks(make_lines(inside), self.content.shapes)))
         if any(g.text.strip() for g in glyphs):
             table.lines += make_lines(glyphs)
 
@@ -321,7 +360,8 @@ class _Page:
                         table.parts.append(block)
 
     def find_fractions(self) -> None:
-        bars = [shape for shape in self.content.shapes if shape not in self.underlines]
+        known = {*self.underlines, *shapes_in(self.lines)}
+        bars = [shape for shape in self.content.shapes if shape not in known]
         for box, lines in find_formulas(self.lines, bars):
             self.take("formula", Keep.FORMULA, box, lines)
 
@@ -447,8 +487,8 @@ class _Page:
         return hits[-1] if hits else None
 
     @staticmethod
-    def pitch(lines: list[Line]) -> float:
-        """The normal line distance as a multiple of the font size."""
+    def pitches(lines: list[Line]) -> list[float]:
+        """The distance to the line below as a multiple of the font size, where there is one."""
         ratios = []
         for line in lines:
             below = [
@@ -460,7 +500,17 @@ class _Page:
             ]
             if below and min(below) < 1.9 * line.size:
                 ratios.append(min(below) / line.size)
-        return min(ratios) if ratios else 1.35
+        return ratios
+
+    def pitch(self, lines: list[Line]) -> float:
+        """The normal line distance as a multiple of the font size."""
+        return min(self.pitches(lines), default=1.35)
+
+    def pitch_of_text(self, lines: list[Line], size: float) -> float | None:
+        """The line distance of running text in this size, if there is enough of it."""
+        long = [x for x in lines if x.size == size and x.box[2] - x.box[0] > LONG * size]
+        ratios = sorted(self.pitches(long))
+        return ratios[0] if len(ratios) >= 3 and ratios[2] < 1.03 * ratios[0] else None
 
     def paragraphs(
         self, lines: list[Line], edges: tuple[float, float] | None = None
@@ -470,10 +520,16 @@ class _Page:
         ``edges`` are the end of the longest line and the farthest place where a line can end,
         by default taken from the lines that start at the same place.
         """
-        ratio = self.pitch(lines)
+        normal = self.pitch(lines)
+        ratios = {x.size: self.pitch_of_text(lines, x.size) or normal for x in lines}
+        widths = [x.box[2] - x.box[0] for x in lines if x.box[2] - x.box[0] > LONG * x.size]
+        usual = statistics.median(widths or [0])
         groups: list[list[Line]] = []
         for line in lines:
             for group in reversed(groups):
+                last = group[-1]
+                running = last.box[2] - last.box[0] > max(LONG * last.size, 2 / 3 * usual)
+                ratio = ratios[line.size] if running else normal
                 if self._continues(group, line, ratio, lines):
                     if is_new_line(group[-1], line, *(edges or self._edges(group[-1], lines))):
                         continue  # the author started a new line here
@@ -481,7 +537,7 @@ class _Page:
                     break
             else:
                 groups.append([line])
-        return [self._text_block(group, ratio) for group in groups]
+        return [self._text_block(group, ratios[group[0].size]) for group in groups]
 
     def _edges(self, line: Line, lines: list[Line]) -> tuple[float, float]:
         """Look only at the lines right above and below. Others may belong to wider text."""
@@ -504,7 +560,11 @@ class _Page:
     def _continues(self, group: list[Line], line: Line, ratio: float, lines: list[Line]) -> bool:
         last, first = group[-1], group[0]
         ended = re.search(r"[.:;!?]$", last.text)
-        most = 1.9 if runs_on(last, line) else (1.08 if ended else 1.13) * ratio
+        most = 1.08 * ratio if ended else 1.13 * ratio
+        if runs_on(last, line):
+            most = 1.9
+        elif not ended and len(last.text.split()) >= 10 and not begins_sentence(last, line):
+            most = 1.25 * ratio  # a line with a subscript can stand a little lower
         if is_han(last.text[-1]):
             # Chinese sentences go on without a sign, but only after a full line
             column = [x.box[2] for x in lines if x.box[0] < last.box[2] and x.box[2] > last.box[0]]
@@ -518,7 +578,20 @@ class _Page:
             return False
         if starts_item(line) and not self._only_looks_like_item(last, line, lines):
             return False
-        if self.area_of(line) != self.area_of(last):
+        if self.area_of(line) != self.area_of(last) or self._rule_between(last, line):
+            return False
+        beside = [
+            x.box[0]
+            for x in lines
+            if x.box[0] > last.box[2] + 1.5 * last.size
+            and abs(x.baseline - last.baseline) < 0.3 * last.size
+        ]
+        if line.box[2] > min(beside, default=line.box[2]) + line.size:
+            return False  # it runs below the next column, so it is not a part of this one
+        if all(re.match(r"\d[\dxX]* ?[:=] ", x.text) for x in (first, line)):
+            return False  # the values of a bit, as "0: Off" and "1: On"
+        labels = [self._label_of(x, lines) for x in (last, line)]
+        if all(labels) and abs(labels[0].box[0] - labels[1].box[0]) < 0.3 * line.size:
             return False
         letters = [g for g in ink_of(last) if g.text.isalnum()] or ink_of(last)
         ends_bold, starts_bold = letters[-1].bold, ink_of(line)[0].bold
@@ -532,16 +605,34 @@ class _Page:
         outdent = left - line.box[0]  # positive if the first line is indented
         return -0.8 * line.size < outdent < 3 * line.size and line.box[0] < last.box[2]
 
+    @staticmethod
+    def _label_of(line: Line, lines: list[Line]) -> Line | None:
+        """A label such as "Input:" that stands to the left of a line."""
+        for x in lines:
+            if x.box[2] < line.box[0] and abs(x.baseline - line.baseline) < 0.3 * line.size:
+                if x.text.endswith((":", "：")):
+                    return x
+        return None
+
+    def _rule_between(self, last: Line, line: Line) -> bool:
+        """Many tables have only a line below each row."""
+        start = min(last.box[0], line.box[0])
+        end = max(last.box[2], line.box[2])
+        return any(
+            x0 < start + 1 and x1 > end - 1 and last.baseline < top and bottom < line.baseline
+            for x0, top, x1, bottom in self.rules
+        )
+
     def _only_looks_like_item(self, last: Line, line: Line, lines: list[Line]) -> bool:
         """A sentence may break before "V. The" or "10. Then", which look like list items."""
-        marker = line.text.split()[0].strip("().")
+        marker = line.text.split()[0].strip("()[].")
         if not marker.isalnum() or abs(line.box[0] - last.box[0]) > 0.3 * line.size:
             return False
         if re.search(r"[.:;!?。：；！？]$", last.text):
             return False
         if last.box[2] < self._edges(last, lines)[0] - 2 * line.size:
             return False
-        starts = {x.text.split()[0].strip("().") for x in lines if starts_item(x)}
+        starts = {x.text.split()[0].strip("()[].") for x in lines if starts_item(x)}
         if marker.isdigit():
             return marker != "1" and not {str(int(marker) - 1), str(int(marker) + 1)} & starts
         if len(marker) > 1 or marker in "aAiI":
@@ -593,7 +684,9 @@ class _Page:
         # Small single words are what is left of names such as V with a low "ripple"
         low = block.size < 0.85 * self.size and len(lines) == 1
         abbreviation = letters and (low or not re.search(r"[aeiouy]", plain))
-        if symbol or abbreviation or not WORD.search(plain) or not has_words(plain):
+        words = WORD.search(plain) and has_words(plain) and has_words(without_names(plain, pieces))
+        code = " " not in plain and plain.isupper() and not self.typed and all(g.mono for g in body)
+        if symbol or abbreviation or code or not words:
             block.keep = Keep.CODE
             return block
         written = "".join(t for t, _ in pieces).strip()
@@ -609,7 +702,7 @@ class _Page:
         words = len(re.findall(r"[A-Za-z]{2,}", plain))
         if chinese == 0 if self.source.han else chinese > 2 * words:
             block.keep = Keep.LANGUAGE
-        elif len(UNREADABLE.findall(text)) > 0.1 * len(plain.split()):
+        elif len(UNREADABLE.findall(written)) > 0.1 * len(plain.split()):
             block.keep = Keep.UNREADABLE  # one in ten words may have such a letter
         return block
 
@@ -690,6 +783,9 @@ class _Page:
                 inner = ([b for b in solid if b not in around] if around else solid) + [
                     b.box for b in self.blocks if b is not block and block not in b.parts
                 ]
+                for figure in self.blocks:
+                    if figure.kind == "figure" and touches(figure.box, block.box):
+                        inner += [x.box for x in figure.lines]
                 for whole in self.blocks:  # a part must not run into the others
                     if block in whole.parts:
                         inner += [x.box for x in whole.lines if x not in block.lines]
@@ -745,7 +841,8 @@ def analyze(
 
     ``with_parts`` also divides kept tables and drawings, for a person who chooses by hand.
     """
-    borders = upright_borders(plumber_page, 2.5 * body_size(glyphs))
+    size = body_size(glyphs)
+    borders = upright_borders(plumber_page, 2.5 * size) + signs_in_text(content, size)
     page = _Page(content, glyphs, around.vocabulary, source, around.images, with_parts, borders)
     page.find_margins(around)
     page.find_backgrounds()

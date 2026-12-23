@@ -251,12 +251,15 @@ def _runs(glyphs: Sequence[Glyph]) -> list[list[Glyph]]:
 
 
 def _continues(last: Glyph, glyph: Glyph) -> bool:
+    a, b, _, _, x, y = last.matrix
+    height = a * (glyph.matrix[5] - y) - b * (glyph.matrix[4] - x)  # across the direction of text
     return (
         last.source.path == glyph.source.path
         and last.source.instruction == glyph.source.instruction
         and last.paint is glyph.paint
         and last.matrix[:4] == glyph.matrix[:4]
         and last.matrix[0] * last.matrix[3] != last.matrix[1] * last.matrix[2]
+        and abs(height) < 0.01 * (a * a + b * b)  # else a moved letter is on another line
     )
 
 

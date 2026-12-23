@@ -24,13 +24,17 @@ WORDS = 3  # a formula may have names such as "output voltage", but not more wor
 def find_formulas(lines: list[Line], shapes: list[Shape]) -> list[tuple[Box, list[Line]]]:
     """The area and the lines of each formula."""
     found: list[tuple[Box, list[Line]]] = []
-    lines = [line for line in lines if not _is_prose(line)]
+    lines = [line for line in lines if not is_prose(line.text)]
     bars = [x.bbox for x in shapes if x.bbox[3] - x.bbox[1] < min(THICK, x.bbox[2] - x.bbox[0])]
+    typed = [line for line in lines if re.fullmatch(r"[_ ]{3,}", line.text)]
+    lines = [line for line in lines if line not in typed]
+    bars += [(x.box[0], x.baseline + 0.1 * x.size, x.box[2], x.baseline + 1) for x in typed]
     for bar in bars:
-        parts = [] if _goes_on(bar, bars) else _fraction(bar, lines)
+        parts = [] if goes_on(bar, bars) else _fraction(bar, lines)
         if not parts:
             continue
         box = union([bar, *(line.box for line in parts)])
+        parts += [x for x in typed if x.box[0] == bar[0] and x.box[2] == bar[2]]
         while beside := [x for x in lines if x not in parts and _is_beside(x, box)]:
             parts += beside
             box = union([box, *(line.box for line in beside)])
@@ -58,12 +62,12 @@ def _has_subscript(parts: list[Line]) -> bool:
     )
 
 
-def _is_prose(line: Line) -> bool:
-    words = re.findall(r"(?<![\w-])[a-z]{4,}(?!\w)", line.text)
-    return len(words) > WORDS or len(SENTENCE.findall(line.text)) > 1
+def is_prose(text: str) -> bool:
+    words = re.findall(r"(?<![\w-])[a-z]{4,}(?!\w)", text)
+    return len(words) > WORDS or len(SENTENCE.findall(text)) > 1
 
 
-def _goes_on(bar: Box, bars: list[Box]) -> bool:
+def goes_on(bar: Box, bars: list[Box]) -> bool:
     """Whether it is only a piece of a longer line, such as the border of a table."""
     x0, top, x1, _ = bar
     return any(
