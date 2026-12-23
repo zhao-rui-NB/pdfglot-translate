@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import tkinter as tk
 from collections.abc import Iterator
 from dataclasses import replace
@@ -121,7 +122,8 @@ class App:
             except (tk.TclError, RuntimeError):
                 if tk._default_root is not before:  # half made, it would keep the app running
                     tk._default_root.destroy()
-                sleep(0.2)
+            gc.collect()  # here, because Tk crashes if another thread clears a window away
+            sleep(0.2)
         return tk.Tk(className="PDFGlot")  # files cannot be dropped, but everything else works
 
     def run(self) -> None:

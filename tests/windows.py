@@ -1,5 +1,6 @@
 """The one way in which tests start the desktop app, so that every window also closes."""
 
+import gc
 import os
 
 import pytest
@@ -16,6 +17,7 @@ def open_app(monkeypatch, folder, limit=LIMIT, **preferences):
     if not _guard:
         _guard.append(Guard())
     _guard[0].allow(limit)
+    gc.disable()  # see clear_windows
     from pdfglot_desktop import app as module
 
     shown = []
@@ -45,6 +47,18 @@ def close_app(app):
         for tab in app.tabs:
             tab.process.kill()
         _guard[0].allow(0)
+
+
+@pytest.fixture(autouse=True)
+def clear_windows():
+    """Clear closed windows away before the next test, in the thread that has made them.
+
+    Python does this at any time and in any thread, but Tk then waits a second for each picture
+    and may end the whole program.
+    """
+    if not gc.isenabled():
+        gc.collect()
+        gc.enable()
 
 
 @pytest.fixture
