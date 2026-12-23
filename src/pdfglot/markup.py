@@ -142,18 +142,30 @@ def lowered_names(pieces: list[tuple[str, Glyph | None]]) -> dict[str, list[list
     found: dict[str, list[list[Glyph]]] = {}
     text, glyphs = "", []
     for part, glyph in [*pieces, (" ", None)]:
-        if glyph is not None and glyph.stack:  # stays in one piece anyway
-            glyph = None
-        low = glyph is not None and is_lowered(glyph)
-        if glyphs and is_lowered(glyphs[-1]) and not low:
-            if not is_lowered(glyphs[0]):
-                found.setdefault(text, []).append(glyphs)
-            text, glyphs = "", []
-        if glyph is None or not (low or re.fullmatch(r"\w", part)) or is_raised(glyph):
-            text, glyphs = "", []
+        if glyph is None or glyph.stack or is_raised(glyph):  # a stack stays in one piece anyway
+            inside = False
+        elif glyphs and (is_lowered(glyph) or _is_small_capital(glyph, part, glyphs[0])):
+            inside = True
+        elif any(is_lowered(g) or g.size < 0.8 * glyphs[0].size for g in glyphs):
+            inside = bool(re.fullmatch(r"[A-Z0-9_]", part))  # as in VCC_SPI, with a small CC
         else:
+            inside = bool(re.fullmatch(r"\w", part)) and not is_lowered(glyph)
+        if inside:
             text, glyphs = text + part, [*glyphs, glyph]
+            continue
+        first = glyphs[0] if glyphs else None
+        if any(is_lowered(g) or g.size < 0.8 * first.size for g in glyphs):
+            found.setdefault(text, []).append(glyphs)
+        text, glyphs = "", []
+        if glyph and re.fullmatch(r"\w", part) and not (glyph.stack or is_raised(glyph)):
+            if not is_lowered(glyph):
+                text, glyphs = part, [glyph]
     return found
+
+
+def _is_small_capital(glyph: Glyph, text: str, first: Glyph) -> bool:
+    """Some programs write the index of a name in small capitals, on the line of the name."""
+    return glyph.size < 0.8 * first.size and bool(re.fullmatch(r"[A-Z0-9]", text))
 
 
 def find_names(names: Iterable[str], text: str) -> list[re.Match]:

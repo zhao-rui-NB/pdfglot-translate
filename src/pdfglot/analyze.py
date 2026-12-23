@@ -207,7 +207,23 @@ class _Page:
         self.blocks.append(Block(kind, region, lines, keep))
 
     def inside(self, region: Box) -> list[Line]:
-        return [line for line in self.lines if centre_in(line.box, region)]
+        """The lines in a region, without the end of a paragraph that stands beside it."""
+        beside = [
+            x
+            for x in self.lines
+            if region[1] < (x.box[1] + x.box[3]) / 2 < region[3] and x.box[2] > region[2] + x.size
+            if not centre_in(x.box, region) and len(x.text) > LONG
+        ]
+        return [
+            line
+            for line in self.lines
+            if centre_in(line.box, region)
+            and not any(
+                abs(line.box[0] - x.box[0]) < 0.8 * line.size > 4 * abs(line.size - x.size)
+                and 0.8 * line.size < line.baseline - x.baseline < 1.4 * line.size
+                for x in beside
+            )
+        ]
 
     def find_backgrounds(self) -> None:
         """Tell boxes behind single words from boxes around whole lines, and find code."""
@@ -563,6 +579,9 @@ class _Page:
         ]
         if line.box[2] > min(beside, default=line.box[2]) + line.size:
             return False  # it runs below the next column, so it is not a part of this one
+        labels = [self._label_of(x, lines) for x in (last, line)]
+        if all(labels) and abs(labels[0].box[0] - labels[1].box[0]) < 0.3 * line.size:
+            return False
         letters = [g for g in ink_of(last) if g.text.isalnum()] or ink_of(last)
         ends_bold, starts_bold = letters[-1].bold, ink_of(line)[0].bold
         if ends_bold != starts_bold and (all_bold(last) or all_bold(line)):
@@ -574,6 +593,15 @@ class _Page:
             return True  # the text hangs next to a label such as "Figure 2:"
         outdent = left - line.box[0]  # positive if the first line is indented
         return -0.8 * line.size < outdent < 3 * line.size and line.box[0] < last.box[2]
+
+    @staticmethod
+    def _label_of(line: Line, lines: list[Line]) -> Line | None:
+        """A label such as "Input:" that stands to the left of a line."""
+        for x in lines:
+            if x.box[2] < line.box[0] and abs(x.baseline - line.baseline) < 0.3 * line.size:
+                if x.text.endswith((":", "：")):
+                    return x
+        return None
 
     def _rule_between(self, last: Line, line: Line) -> bool:
         """Many tables have only a line below each row."""
@@ -663,7 +691,7 @@ class _Page:
         words = len(re.findall(r"[A-Za-z]{2,}", plain))
         if chinese == 0 if self.source.han else chinese > 2 * words:
             block.keep = Keep.LANGUAGE
-        elif len(UNREADABLE.findall(text)) > 0.1 * len(plain.split()):
+        elif len(UNREADABLE.findall(written)) > 0.1 * len(plain.split()):
             block.keep = Keep.UNREADABLE  # one in ten words may have such a letter
         return block
 
@@ -744,6 +772,9 @@ class _Page:
                 inner = ([b for b in solid if b not in around] if around else solid) + [
                     b.box for b in self.blocks if b is not block and block not in b.parts
                 ]
+                for figure in self.blocks:
+                    if figure.kind == "figure" and touches(figure.box, block.box):
+                        inner += [x.box for x in figure.lines]
                 for whole in self.blocks:  # a part must not run into the others
                     if block in whole.parts:
                         inner += [x.box for x in whole.lines if x not in block.lines]

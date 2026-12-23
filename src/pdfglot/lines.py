@@ -16,9 +16,10 @@ from .languages import is_han
 from .model import Box, Glyph, Line, Shape
 
 PRIVATE = r"\uf000-\uf0ff"  # signs of fonts such as Wingdings, which have no meaning as text
+NO_MEANING = "\uf0ff"
 BULLETS = rf"\-•◦▪‣●⚫⬤○■–∙·①-⑳❶-❿◆◇★✧{PRIVATE}"
 MARKER = re.compile(
-    rf"(\(?(?:\d{{1,2}}|[a-zA-Z]|[ivx]{{1,4}})[.)]|\[\d{{1,2}}\]|[{BULLETS}])(?=\s|$)|\*{{1,3}}(?=[^\s*])"
+    rf"(\(?(?:\d{{1,2}}|[a-zA-Z]|[ivx]{{1,4}})[.)]|\[(?:\d{{1,2}}|[a-zA-Z])\]|\(cid:\d+\)|[{BULLETS}])(?=\s|$)|\*{{1,3}}(?=[^\s*])"
 )
 HEADING_NUMBER = re.compile(r"(?:(?:\d+|[A-Z])(?:\.\d+)+\.?|\d+\.)(?=\s)")
 # Small words that sentences need but names, values and most table entries do not have
@@ -27,7 +28,13 @@ SENTENCE = re.compile(
     r"should|does|not|of|to|in|on|at|by|for|from|with|and|or|if|when|while|then|than|as)\b",
     re.I,
 )
-LOOKALIKES = str.maketrans("ʼ˚∼⋅⁄◼◾", "’°~·/■▪", "\ufe0e\ufe0f")
+LOOKALIKES = str.maketrans("ʼ˚∼⋅⁄◼◾", "’°~·/■▪", "\ufe0e\ufe0f") | {
+    0xF020: " ",
+    0xF0A0: " ",
+}
+# Fonts that hold only signs, although their letters may be called "a" or "@". Not Symbol itself,
+# which has figures of its own.
+SIGNS = re.compile(r"dingbat|webding|wingding|(?<!SegoeUI)(?<=[a-z])symbol", re.I)
 # The Symbol font of PostScript, as programs write it when they do not know the meaning
 SYMBOLS = {
     0xF000 + code: sign
@@ -53,7 +60,9 @@ EXTENSION = re.compile(r"cmex|lmex|mtex", re.I)  # fonts of TeX with large brack
 HANGING = re.compile(rf"{EXTENSION.pattern}|cmsy|lmsy|mtsy", re.I)
 SUBSCRIPT = 8  # such as "standby"
 SUPERSCRIPT = 6  # letters, as in (1)(2)
-NOTES = re.compile(r"(?:\(\w\)){3,}|\d(?:,\d)+")  # more of them, or 1, 2, 3, 4
+NOTES = re.compile(
+    r"(?:\(\w\)){3,}|\(\w+ ?\d+\)|\d(?:,\d)+"
+)  # more of them, (Note 1), or 1, 2, 3, 4
 ADDRESS = re.compile(r"(?:https?://|www\.)\S+|\S+@\S+\.\w+")
 LABEL = re.compile(r"[A-Z]\w*(?: \w+){0,2}: ")  # as in "Sensor 2: 0 to 3 V"
 BESIDE_BORDER = 0.6  # width of a gap with a border in it, in letter sizes
@@ -65,6 +74,10 @@ def readable(glyph: Glyph) -> str:
     text = glyph.text
     if "symbol" in glyph.font_name.lower():
         text = text.translate(SYMBOLS)
+    if SIGNS.search(glyph.font_name) and re.fullmatch(r"[\w@]", text, re.ASCII):
+        text = NO_MEANING
+    if text == "0" and "CMSY" in glyph.font_name:
+        text = "′"
     if EXTENSION.search(glyph.font_name) and re.fullmatch(r"\W|\(cid:\d+\)", text):
         text = LARGE_SIGNS.get(glyph.code, text)
     return text.translate(LOOKALIKES) or text
@@ -257,11 +270,12 @@ def add_superscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
                 start, end = group[0].bbox[0], group[-1].bbox[2]
                 # Longer ones are lines of small text next to something large
                 text = "".join(g.text for g in group)
+                gap = 0.6 if NOTES.fullmatch(text) else 0.3
                 note = MARKER.fullmatch(text) and ink  # as (1) before the text of a footnote
                 if (
                     (len(group) <= SUPERSCRIPT or NOTES.fullmatch(text))
                     and (
-                        any(-0.35 * size < start - box[2] < 0.3 * size for box in ink)
+                        any(-0.35 * size < start - box[2] < gap * size for box in ink)
                         or (note and 0 < min(box[0] for box in ink) - end < 1.5 * size)
                     )
                     and not any(start < (box[0] + box[2]) / 2 < end for box in level)
