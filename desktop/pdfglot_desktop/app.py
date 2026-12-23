@@ -140,6 +140,13 @@ class App:
             self._show_status()
 
     def _poll(self) -> None:
+        """Again and again, also after an error. Otherwise the window would never change again."""
+        try:
+            self._take_events()
+        finally:
+            self.root.after(POLL, self._poll)
+
+    def _take_events(self) -> None:
         for _ in range(200):  # leave time for the mouse and the keyboard
             if self.events.empty():
                 break
@@ -150,7 +157,6 @@ class App:
         if self.viewer:
             self.viewer.take_pictures()
             self._ask_for_pages()
-        self.root.after(POLL, self._poll)
 
     def _ask_for_pages(self) -> None:
         """One page at a time, so that scrolling does not fill the queue of the core."""

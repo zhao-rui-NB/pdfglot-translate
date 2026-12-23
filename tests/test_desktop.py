@@ -23,9 +23,20 @@ if sys.platform == "linux" and not os.environ.get("DISPLAY"):
 def wait(app, condition, seconds=30):
     end = time.monotonic() + seconds
     while not condition():
-        assert time.monotonic() < end, f"nothing happened, messages: {app.shown}"
+        assert time.monotonic() < end, f"nothing happened: {state(app)}"
         app.root.update()
         time.sleep(0.01)
+
+
+def state(app):
+    """What is known when a test waits in vain, perhaps on a computer nobody can look at."""
+    tab, log = app.tab, app.folder / "errors.log"
+    names = "path", "asked", "stale", "running", "active", "finished", "message"
+    known = {name: getattr(tab, name) for name in names}
+    known |= {"pages": {n: [view.state for view in page.views] for n, page in tab.pages.items()}}
+    known |= {"visible": app.viewer and app.viewer.visible(), "alive": tab.process.is_alive()}
+    known |= {"shown": app.shown, "server": app.server.problem}
+    return known | {"errors": log.read_text("utf-8") if log.exists() else ""}
 
 
 def open_and_translate(app, path):
@@ -89,6 +100,13 @@ def test_work_survives_the_end_of_the_core(app, make_pdf):
     assert "意外停止" in app.shown[0]
     assert app.tab.finished == {1}
     assert [view.text for view in views(app)] == before
+
+
+def test_an_error_does_not_stop_the_window(app, make_pdf):
+    app.events.put((app.tab, "finished", ["too", "many"]))
+    wait(app, (app.folder / "errors.log").exists)
+    open_and_translate(app, make_pdf(PAGE, prepare=add_fonts))
+    (app.folder / "errors.log").unlink()
 
 
 def test_broken_file(app, tmp_path):
