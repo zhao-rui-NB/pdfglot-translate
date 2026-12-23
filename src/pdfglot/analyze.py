@@ -13,6 +13,7 @@ from itertools import groupby, pairwise
 from typing import Any
 
 from .contents import LEADERS, find_entries
+from .formulas import find_formulas
 from .geometry import centre_in, clusters, touches, union
 from .languages import HAN, LANGUAGES, Language, has_han, is_han
 from .lines import (
@@ -318,6 +319,11 @@ class _Page:
                         table.lines = [x for x in table.lines if x not in block.lines]
                     elif self.with_parts and block.source:
                         table.parts.append(block)
+
+    def find_fractions(self) -> None:
+        bars = [shape for shape in self.content.shapes if shape not in self.underlines]
+        for box, lines in find_formulas(self.lines, bars):
+            self.take("formula", Keep.FORMULA, box, lines)
 
     def find_aligned_columns(self) -> None:
         """Rows with three or more separate parts are probably a table without lines."""
@@ -747,6 +753,7 @@ def analyze(
     page.find_figures()
     page.find_code_lines()
     page.find_contents()
+    page.find_fractions()
     page.find_aligned_columns()
     page.blocks += page.paragraphs(page.lines)
     if with_parts:

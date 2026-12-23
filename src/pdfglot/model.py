@@ -195,6 +195,7 @@ class Block:
     context: str = ""  # following text, given to the model with very short blocks
     spans: dict[str, Span] = field(default_factory=dict)
     base: Span | None = None
+    names: dict[str, list[Span]] = field(default_factory=dict)  # each place with a subscript
     underlines: list[Shape] = field(default_factory=list)  # all of them, to be drawn again
     size: float = 0
     pitch: float = 0

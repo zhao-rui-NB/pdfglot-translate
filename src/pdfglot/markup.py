@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Iterable
 from unicodedata import combining
 
 from .font import can_draw
 from .geometry import centre_in
 from .languages import HAN, has_han, is_han
-from .lines import ADDRESS, PRIVATE, SENTENCE, is_raised, is_under
+from .lines import ADDRESS, PRIVATE, SENTENCE, is_lowered, is_raised, is_under
 from .model import STRESSED, Block, Glyph, Line, Link, Shape, Span
 
 # A name such as SIGNED or FIFO_EN, also with small letters elsewhere in the text
@@ -126,6 +127,32 @@ def fixed_parts(pieces: list[tuple[str, Glyph | None]]) -> dict[int, int]:
     return found
 
 
+def lowered_names(pieces: list[tuple[str, Glyph | None]]) -> dict[str, list[list[Glyph]]]:
+    """Names with a subscript, such as V with a small DD, and their letters, each time.
+
+    The model gets them as plain text. They are put back where the translation has the name.
+    """
+    found: dict[str, list[list[Glyph]]] = {}
+    text, glyphs = "", []
+    for part, glyph in [*pieces, (" ", None)]:
+        low = glyph is not None and is_lowered(glyph)
+        if glyphs and is_lowered(glyphs[-1]) and not low:
+            if not is_lowered(glyphs[0]):
+                found.setdefault(text, []).append(glyphs)
+            text, glyphs = "", []
+        if glyph is None or not (low or re.fullmatch(r"\w", part)) or is_raised(glyph):
+            text, glyphs = "", []
+        else:
+            text, glyphs = text + part, [*glyphs, glyph]
+    return found
+
+
+def find_names(names: Iterable[str], text: str) -> list[re.Match]:
+    longest_first = sorted(names, key=len, reverse=True)
+    choice = "|".join(re.escape(name) for name in longest_first)
+    return list(re.finditer(rf"(?<![A-Za-z0-9_])(?:{choice})(?![A-Za-z0-9_])", text))
+
+
 def is_formula(text: str) -> bool:
     """Whether it only calculates or compares: names, numbers and operators, but no words."""
     if not re.search(r"[=≤≥≈<>]", text) or re.search(r"[A-Z]{4,} [A-Z]{4,}", text):
@@ -231,6 +258,10 @@ def make_markup(
     if block.base is None:
         block.base = next(iter(block.spans.values()), first)
     block.source = "".join(out).strip()
+    for name, places in lowered_names(pieces).items():
+        # If it also stands there without a subscript, nobody knows which one is meant
+        if len(find_names([name], block.source)) == len(places):
+            block.names[name] = [Span(p, name, True, p[0].bold, p[0].paint) for p in places]
 
 
 def without_tags(source: str) -> str:
