@@ -44,6 +44,10 @@ LEAST = 860, 480  # the smallest window, at 100 %
 AHEAD, KEPT_PAGES = 40, 120  # translated pages to prepare and to keep, about 150 KB each
 REPEAT = 1500  # milliseconds before a search is repeated
 POLL = 25  # milliseconds between two looks at the core and the renderer
+NOT_ENGLISH = (
+    "這份 PDF 看起來不是英文。\n\nPDFGlot 只能把英文翻成中文，"
+    "其他語言的段落會保持原樣，或是翻錯。"
+)
 MODES = [
     ("joined", "拼接對照"),
     ("step", "同步對照"),
@@ -235,7 +239,7 @@ class App:
         if preferences.glossary:
             glossary = load_glossary(Path(preferences.glossary))
         return settings_for(
-            *tab.languages, url=preferences.url,
+            tab.language, url=preferences.url,
             model=preferences.model or None, key=self.server.key or None, glossary=glossary,
             workers=preferences.workers or None,
         )  # fmt: skip
@@ -243,7 +247,7 @@ class App:
     def _new_tab(self) -> Tab:
         now = self.preferences
         mode = now.view if now.view in SIDES else JOINED
-        return Tab(self.folder, self.events, (now.source, now.target), mode)
+        return Tab(self.folder, self.events, now.target, mode)
 
     def open(self, path: Path) -> None:
         path = path.resolve()
@@ -308,8 +312,12 @@ class App:
             self.select(self.tabs[max(index - 1, 0)] if tab is self.tab else self.tab)
             self.server.lost(tab)
 
-    def on_opened(self, tab: Tab, path: Path, work: Path, frames: list, finished: set) -> None:
+    def on_opened(
+        self, tab: Tab, path: Path, work: Path, frames: list, finished: set, english: bool
+    ) -> None:
         tab.frames, tab.finished, tab.work, tab.message = frames, finished, work, ""
+        if not english:
+            tab.message = "這份文件不是英文，沒辦法翻譯"
         for other in self.tabs:
             if other is not tab and other.work == work:  # a copy with the same contents
                 self.close(tab)
@@ -317,10 +325,13 @@ class App:
                 other.message = "這份文件已經在這個分頁打開了"
                 self._show_status()
                 return
+        known = str(path) in self.preferences.recent
         self.preferences.opened(path)
         self._save_preferences()
         if tab is self.tab:
             self.select(tab)
+        if not english and not known:  # say it once
+            messagebox.showwarning("PDFGlot", NOT_ENGLISH)
 
     def on_page(self, tab: Tab, number: int, data: bytes | None, views: list) -> None:
         tab.versions += 1
@@ -573,27 +584,15 @@ class App:
         setattr(self.preferences, name, value)
         self._save_preferences()
 
-    def set_source(self, source: str) -> None:
-        old, target = self.tab.languages
-        self._set_languages(source, old if source == target else target)
-
-    def set_target(self, target: str) -> None:
-        source, old = self.tab.languages
-        self._set_languages(old if target == source else source, target)
-
-    def swap_languages(self) -> None:
-        self._set_languages(*reversed(self.tab.languages))
-
-    def _set_languages(self, source: str, target: str) -> None:
+    def set_language(self, target: str) -> None:
         """For this document, and for those that are opened later."""
         tab = self.tab
-        if (source, target) == tab.languages:
+        if target == tab.language:
             return
-        tab.languages = source, target
-        self.preferences.source = source
+        tab.language = target
         self.set_preference("target", target)
         if tab.path:
-            self._load(tab, tab.path, keep=True)  # each pair of languages has its own saved work
+            self._load(tab, tab.path, keep=True)  # each language has its own saved work
         else:
             self._build_panel()
 

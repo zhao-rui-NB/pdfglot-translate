@@ -56,7 +56,7 @@ def stand_in(source: str) -> str:
 
 def translate(source: Path, target: Path, numbers: list[int]) -> None:
     with Document(source) as document:
-        results = [document.recognise(number, LANGUAGES["en"]) for number in numbers]
+        results = [document.recognise(number) for number in numbers]
         for block in (b for result in results for b in result.blocks if not b.keep):
             answer = stand_in(block.source)
             block.problem = find_problem(block.source, answer)  # then the original stays

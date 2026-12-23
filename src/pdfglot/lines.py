@@ -12,7 +12,6 @@ from functools import partial
 from itertools import pairwise, takewhile
 
 from .geometry import centre_in, union
-from .languages import is_han
 from .model import Box, Glyph, Line, Shape
 
 PRIVATE = r"\uf000-\uf0ff"  # signs of fonts such as Wingdings, which have no meaning as text
@@ -141,8 +140,7 @@ def make_line(glyphs: list[Glyph]) -> Line:
         if last and pieces[-1][0] != " ":
             gap = glyph.bbox[0] - last.bbox[2]
             limit = 0.4 if glyph.mono and last.mono else 0.17
-            chinese = is_han(glyph.text) and is_han(last.text)
-            if gap > limit * min(glyph.size, last.size) and not chinese:
+            if gap > limit * min(glyph.size, last.size):
                 pieces.append((" ", None))
         pieces.append((readable(glyph), glyph))
         last = glyph
@@ -518,8 +516,6 @@ def end_with_next_word(last: Line, line: Line) -> float:
             break
         if glyph:
             end = glyph.bbox[2]
-            if is_han(text):  # Chinese can break after any letter
-                break
     return last.box[2] + end - ink[0].bbox[0] + 0.5 * line.size
 
 

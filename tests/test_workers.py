@@ -44,8 +44,8 @@ def test_processes_do_not_change_the_result(make_pdf, tmp_path, monkeypatch, few
     monkeypatch.setattr(workers.os, "cpu_count", lambda: 4)
     source = make_pdf(*[PAGE] * 4, prepare=prepare)
     with Document(source) as document:
-        alone = [document.recognise(n, LANGUAGES["en"]) for n in range(1, 5)]
-        together = list(document.recognise_all([1, 2, 3, 4], LANGUAGES["en"]))
+        alone = [document.recognise(n) for n in range(1, 5)]
+        together = list(document.recognise_all([1, 2, 3, 4]))
         assert [r.number for r in together] == [1, 2, 3, 4]
         for a, b in zip(alone, together, strict=True):
             assert [(x.kind, x.source, x.box) for x in a.blocks] == [

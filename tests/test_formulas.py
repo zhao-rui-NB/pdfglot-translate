@@ -38,7 +38,7 @@ FORMULA = (
 def blocks(make_pdf):
     def recognise(page):
         with Document(make_pdf(page)) as document:
-            return document.recognise(1, LANGUAGES["en"]).blocks
+            return document.recognise(1).blocks
 
     return recognise
 
@@ -77,7 +77,7 @@ def letters(make_pdf, tmp_path):
     def write(page, answer):
         target = tmp_path / "output.pdf"
         with Document(make_pdf(page)) as document:
-            result = document.recognise(1, LANGUAGES["en"])
+            result = document.recognise(1)
             for block in result.blocks:
                 if block.keep is None:
                     block.translation = split_spans(answer, block)

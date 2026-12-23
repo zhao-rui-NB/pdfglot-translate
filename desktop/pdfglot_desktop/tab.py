@@ -20,9 +20,9 @@ from .viewer import PageData, Position
 class Tab:
     """Without a ``path`` nothing is open yet. Events go to the queue as (tab, name, values)."""
 
-    def __init__(self, folder: Path, events: SimpleQueue, languages: tuple[str, str], mode: str):
+    def __init__(self, folder: Path, events: SimpleQueue, language: str, mode: str):
         self.folder, self.events = folder, events
-        self.languages = languages  # codes of the original and the translation
+        self.language = language  # of the translation
         self.forget(mode)
         self.start_core()
 

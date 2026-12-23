@@ -8,7 +8,6 @@ from pikepdf import Array, Dictionary, Name
 
 from pdfglot.answers import find_problem
 from pdfglot.document import Document
-from pdfglot.languages import LANGUAGES
 from pdfglot.markup import is_formula
 from pdfglot.pipeline import translate
 from pdfglot.writer import _runs
@@ -32,7 +31,7 @@ def row(parts, x, y):
 def blocks(make_pdf):
     def recognise(page, prepare=None):
         with Document(make_pdf(page, prepare=prepare)) as document:
-            return document.recognise(1, LANGUAGES["en"]).blocks
+            return document.recognise(1).blocks
 
     return recognise
 
@@ -246,7 +245,7 @@ def test_instruction_names_stay(blocks):
 def test_kept_letters_of_one_instruction_can_go_to_two_lines(make_pdf):
     """They were all drawn on the line of the first one."""
     with Document(make_pdf(show("ABAB", 20, 150))) as document:
-        glyphs = document.recognise(1, LANGUAGES["en"]).blocks[0].lines[0].glyphs
+        glyphs = document.recognise(1).blocks[0].lines[0].glyphs
     low = [replace(g, matrix=(*g.matrix[:5], g.matrix[5] - 12)) for g in glyphs[2:]]
     assert [len(run) for run in _runs([*glyphs[:2], *low])] == [2, 2]
     assert [len(run) for run in _runs(glyphs)] == [4]

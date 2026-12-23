@@ -15,7 +15,7 @@ from typing import Any
 from .contents import LEADERS, find_entries
 from .formulas import find_formulas
 from .geometry import centre_in, clusters, touches, union
-from .languages import HAN, LANGUAGES, Language, has_han, is_han
+from .languages import HAN, has_han
 from .lines import (
     MARKER,
     all_bold,
@@ -39,16 +39,18 @@ from .markup import (
     UNREADABLE,
     has_words,
     is_formula,
+    is_headline,
     is_notice,
     is_sentence,
     is_syntax,
     join_lines,
+    lone_names,
     make_markup,
     ordinary_words,
     without_names,
     without_tags,
 )
-from .model import Around, Block, Box, Glyph, Keep, Line, Link, PageContent, Shape
+from .model import STRESSED, Around, Block, Box, Glyph, Keep, Line, Link, PageContent, Shape
 from .stacks import join_stacks, shapes_in
 
 MATH_FONT = re.compile(r"math|cmmi|cmsy|cmex|symbolmt", re.I)
@@ -175,13 +177,11 @@ class _Page:
         content: PageContent,
         glyphs: list[Glyph],
         vocabulary: set[str],
-        source: Language,
         watermarks: set[Box],
         with_parts: bool,
         borders: list[Box],
     ):
         self.with_parts = with_parts
-        self.source = source
         self.watermarks = watermarks
         self.content = content
         self.vocabulary = vocabulary
@@ -347,13 +347,10 @@ class _Page:
             enough = 3 if descriptions else 5 if sentences else 99
             for cell, texts in found:
                 words = [0 if b.keep else len(ordinary_words(b)) for b in texts]
-                # English names and terms are usual in Chinese, but not the other way round
-                least = 1 if self.source.han else 2
-                chosen = self.source.han or max(words) >= enough
-                chosen = chosen or any(is_sentence(b) for b in texts)
+                chosen = max(words) >= enough or any(is_sentence(b) for b in texts)
                 for block, count in zip(texts, words, strict=True):
                     block.kind, block.cell, block.centred = "cell", cell, centred
-                    if chosen and count >= least:
+                    if chosen and count >= 2:
                         self.blocks.append(block)
                         table.lines = [x for x in table.lines if x not in block.lines]
                     elif self.with_parts and block.source:
@@ -565,13 +562,6 @@ class _Page:
             most = 1.9
         elif not ended and len(last.text.split()) >= 10 and not begins_sentence(last, line):
             most = 1.25 * ratio  # a line with a subscript can stand a little lower
-        if is_han(last.text[-1]):
-            # Chinese sentences go on without a sign, but only after a full line
-            column = [x.box[2] for x in lines if x.box[0] < last.box[2] and x.box[2] > last.box[0]]
-            if last.box[2] < max(column) - 2.5 * line.size:
-                return False
-            if is_han(line.text[0]):
-                most = max(most, 2.2 if last.text[-1] in "。：；！？" else 3.2)
         if not 0.5 * line.size < line.baseline - last.baseline <= most * line.size:
             return False
         if abs(line.size - last.size) > 0.6:
@@ -700,7 +690,7 @@ class _Page:
                 return block
         chinese = len(re.findall(rf"[{HAN}]", block.source))
         words = len(re.findall(r"[A-Za-z]{2,}", plain))
-        if chinese == 0 if self.source.han else chinese > 2 * words:
+        if chinese > 2 * words:
             block.keep = Keep.LANGUAGE
         elif len(UNREADABLE.findall(written)) > 0.1 * len(plain.split()):
             block.keep = Keep.UNREADABLE  # one in ten words may have such a letter
@@ -719,6 +709,16 @@ class _Page:
                     block.parts.append(part)
             for part in block.parts:
                 part.keep = part.keep or block.keep
+
+    def find_names(self) -> None:
+        """One word in capitals is a name, unless the headings of the page are written so."""
+        texts = [(b, without_tags(b.source)) for b in self.blocks if not b.keep and not b.cell]
+        if any(is_headline(text) for _, text in texts):
+            return
+        for block, text in texts:
+            names = lone_names(text)
+            if names and not all(name.lower() in STRESSED for name in names):
+                block.keep = Keep.CODE
 
     def find_centred(self) -> None:
         """Titles in the middle of the page, of their column, or above their table."""
@@ -834,7 +834,6 @@ def analyze(
     glyphs: list[Glyph],
     plumber_page: Any,
     around: Around,
-    source: Language = LANGUAGES["en"],
     with_parts: bool = False,
 ) -> list[Block]:
     """Sort the visible glyphs of a page into blocks.
@@ -843,7 +842,7 @@ def analyze(
     """
     size = body_size(glyphs)
     borders = upright_borders(plumber_page, 2.5 * size) + signs_in_text(content, size)
-    page = _Page(content, glyphs, around.vocabulary, source, around.images, with_parts, borders)
+    page = _Page(content, glyphs, around.vocabulary, around.images, with_parts, borders)
     page.find_margins(around)
     page.find_backgrounds()
     page.find_tables(plumber_page)
@@ -855,6 +854,7 @@ def analyze(
     page.blocks += page.paragraphs(page.lines)
     if with_parts:
         page.divide()
+    page.find_names()
     page.find_centred()
     page.set_space()
     turned = [g for g in glyphs if not g.upright and g.text.strip()]
@@ -863,13 +863,13 @@ def analyze(
     blocks = sorted(page.blocks, key=lambda b: (b.box[1], b.box[0]))
     texts = [b for b in blocks if not b.keep]
     for number, (block, following) in enumerate(pairwise(texts), 1):
-        if len(block.source.split()) <= SHORT and not source.han and not block.leader:
+        if len(block.source.split()) <= SHORT and not block.leader:
             block.context = plain_source(following)
             if following.leader:
                 block.context = "; ".join(plain_source(b) for b in texts[number : number + NEAR])
     titles = [b for b in blocks if b.leader and b.source]
     for number, block in enumerate(titles):
-        if not block.keep and len(block.source.split()) <= SHORT and not source.han:
+        if not block.keep and len(block.source.split()) <= SHORT:
             near = titles[max(number - NEAR, 0) : number + NEAR + 1]
             names = dict.fromkeys(plain_source(b) for b in near if b.source != block.source)
             block.context = "Table of contents: " + "; ".join(names)

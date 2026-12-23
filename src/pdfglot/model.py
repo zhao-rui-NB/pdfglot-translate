@@ -187,7 +187,7 @@ class Keep(StrEnum):
     CODE = "只有編號、代號或符號"
     SYNTAX = "指令的寫法"
     UNCHANGED = "名稱或公式，模型沒有更動"
-    LANGUAGE = "不是原文的語言"
+    LANGUAGE = "不是英文"
     UNREADABLE = "有無法辨識的字元"
     TURNED = "旋轉的文字"
 
@@ -232,6 +232,13 @@ class Block:
 STRESSED = frozenset(
     "not must no never always only all any both and or if into before after note notes "
     "warning caution important tip danger".split()
+)
+
+# Headings that many documents have. Next to one of them, capitals are only a way to write headings
+SECTIONS = frozenset(
+    "abstract application applications conclusion contents datasheet description disclaimer "
+    "example examples features figure instructions introduction overview references revision "
+    "specifications summary table".split()
 )
 
 # Overlapping letters blend in a different order when text is redrawn. Differences up

@@ -112,7 +112,6 @@ class Settings:
     workers: int | None = None  # None: as many as LM Studio works on at once
     timeout: float = 180
     glossary: dict[str, str] = field(default_factory=dict)
-    source: Language = LANGUAGES["en"]
     target: Language = LANGUAGES["zh-TW"]
 
 
@@ -173,8 +172,7 @@ class Translator:
 
     def _problem(self, prompt: _Prompt, source: str, answer: str) -> str | None:
         # Chinese is much shorter than other languages
-        short = self.target.han and not has_han(TAG.sub("", source))
-        most = 0.8 * len(source) + 2 if short else len(source) + 4
+        most = 0.8 * len(source) + 2
         if prompt.kind == "context" and len(answer) > most:
             return "譯文混入了下一段的內容"
         problem = find_problem(source, answer, self.target)
@@ -211,8 +209,7 @@ class Translator:
                 if not contains(plain_answer(answer), part)
                 and not in_other_form(source, plain_answer(answer), part)
             }
-            if self.target.han:
-                lost |= set(wrong_amounts(source, answer))
+            lost |= set(wrong_amounts(source, answer))
             if any(not contains(answer, name) for name in names):
                 prompts.sort(key=lambda p: p.kind != "names")  # most likely to help, so next
             problem = problem or reason
@@ -343,7 +340,6 @@ class Translator:
             astuple(TRADITIONAL),
             astuple(SIMPLIFIED),
             self.model,
-            settings.source.code,
             settings.target.code,
             sorted(settings.glossary.items()),
             source,

@@ -7,9 +7,7 @@ from collections import Counter
 from .document import PageResult
 
 
-def make_report(
-    results: list[PageResult], source: str, model: str, languages: str = "en → zh-TW"
-) -> str:
+def make_report(results: list[PageResult], source: str, model: str, language: str = "zh-TW") -> str:
     done = sum(len(r.placed) for r in results)
     failed = [(r, b) for r in results for b in r.blocks if b.problem]
     out = [
@@ -17,7 +15,7 @@ def make_report(
         "",
         f"- 原檔：{source}",
         f"- 模型：{model}",
-        f"- 語言：{languages}",
+        f"- 翻譯成：{language}",
         f"- 頁數：{len(results)}",
         f"- 已翻譯：{done} 段",
         f"- 該翻譯但保留原文：{len(failed)} 段",

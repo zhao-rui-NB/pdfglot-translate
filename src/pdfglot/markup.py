@@ -9,9 +9,9 @@ from unicodedata import combining
 
 from .font import can_draw
 from .geometry import centre_in
-from .languages import HAN, has_han, is_han
+from .languages import HAN, has_han
 from .lines import ADDRESS, PRIVATE, SENTENCE, is_lowered, is_raised, is_under
-from .model import STRESSED, Block, Glyph, Line, Link, Shape, Span
+from .model import SECTIONS, STRESSED, Block, Glyph, Line, Link, Shape, Span
 
 # A name such as SIGNED or FIFO_EN, also with small letters elsewhere in the text
 NAME = re.compile(r"[A-Z][A-Z0-9_]*[A-Z0-9]")
@@ -58,7 +58,7 @@ def join_lines(lines: list[Line], vocabulary: set[str]) -> list[tuple[str, Glyph
                     if head[1].islower() or head[1].isupper() or whole in vocabulary:
                         pieces.pop()
             elif not (pieces[-1][1] and pieces[-1][1].mono and before[-1] in "/_-="):
-                if not before.endswith("-") and not (is_han(before[-1]) and is_han(line.text[0])):
+                if not before.endswith("-"):
                     pieces.append((" ", None))
         pieces += line.pieces
     return pieces
@@ -301,8 +301,7 @@ def without_tags(source: str) -> str:
 def ordinary_words(block: Block) -> list[str]:
     """Words that are not names such as RP2040, clk_sys or GPIO."""
     text = without_tags(block.source)
-    english = re.findall(r"(?<![\w/.-])[A-Za-z]?[a-z]+(?![\w/]|[.-]\w)", text)
-    return english + re.findall(rf"[{HAN}]{{1,2}}", text)  # most Chinese words have two letters
+    return re.findall(r"(?<![\w/.-])[A-Za-z]?[a-z]+(?![\w/]|[.-]\w)", text)
 
 
 def has_words(text: str) -> bool:
@@ -312,8 +311,27 @@ def has_words(text: str) -> bool:
     return bool(re.search(word, text) or SENTENCE.search(text))
 
 
+def lone_names(text: str) -> list[str]:
+    """The words of a text such as PULL, GPIO / ADC or READ (0x84), which has only capitals."""
+    text = re.sub(r" ?\((?:0x)?[A-Z0-9_]*\)$", "", text.strip().rstrip(":"))
+    words = re.split(r" ?[/,&+|] ?", text)
+    return words if all(re.fullmatch(r"[A-Z]{2,}", word) for word in words) else []
+
+
+def is_headline(text: str) -> bool:
+    """Whether a text is written in capitals although it is no name, as MAXIMUM RATINGS."""
+    if re.search(r"[a-z]{2}", text):
+        return False
+    words = lone_names(text)
+    if words:
+        return any(word.lower() in SECTIONS for word in words)
+    return bool(
+        re.search(r"\b[A-Z]{5,} (?:[A-Z]+ )*[A-Z]{3,}\b|\b[A-Z]{3,} (?:[A-Z]+ )*[A-Z]{5,}\b", text)
+    )
+
+
 def is_sentence(block: Block) -> bool:
     """Whether a text in a table describes something, unlike a name or a short term."""
     words = ordinary_words(block)
-    small = any(SENTENCE.fullmatch(w) or is_han(w[0]) for w in words)
+    small = any(SENTENCE.fullmatch(w) for w in words)
     return not block.keep and len(words) >= 5 and small

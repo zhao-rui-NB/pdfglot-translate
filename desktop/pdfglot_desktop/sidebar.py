@@ -44,7 +44,7 @@ PANELS = {
 RELEASES = "https://github.com/zhao-rui-NB/pdfglot-translate/releases"
 SIDE_NAMES = {"original": "原文", "translation": "譯文"}
 TYPING = 250  # milliseconds without a new letter before the search begins
-LANGUAGE_NAMES = {"en": "英文", "zh-TW": "繁體中文（台灣）", "zh-CN": "簡體中文"}
+LANGUAGE_NAMES = {"zh-TW": "繁體中文（台灣）", "zh-CN": "簡體中文"}
 
 
 class IconBar(tk.Frame):
@@ -341,15 +341,10 @@ class TranslationPanel(Panel):
         self.fields: list[Field] = []
 
         languages = list(LANGUAGE_NAMES.items())
-        self._label("原文語言")
-        self._add(Choice(inside, look, languages, app.tab.languages[0], app.set_source), 4)
-        row = self._add(tk.Frame(inside, background=c.side), 8)
-        Paragraph(row, look, "翻譯成").pack(side="left", anchor="s")
-        swap = Button(row, look, "對調", app.swap_languages, quiet=True, colour=c.link, height=28)
-        swap.pack(side="right")
-        self._add(Choice(inside, look, languages, app.tab.languages[1], app.set_target), 4)
-        if app.tab.languages not in TESTED:
-            hint = "這個組合可以翻，但還沒有仔細測試過。"
+        self._label("把英文翻譯成")
+        self._add(Choice(inside, look, languages, app.tab.language, app.set_language), 4)
+        if app.tab.language not in TESTED:
+            hint = "可以翻成這個語言，但還沒有仔細測試過。"
             self._add(Paragraph(inside, look, hint, c.warn), 6)
         self._label("要翻哪幾頁（空白是全部，例如 8-10,21）")
         self._add(Field(inside, look, app.tab.page_range, app.set_pages), 4)

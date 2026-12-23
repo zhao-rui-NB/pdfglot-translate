@@ -92,7 +92,8 @@ class Core:
         self.do_close()
         self.session = Session(path, self.folder, settings)
         session = self.session
-        self.send("opened", path, session.path, session.frames(), set(session.finished))
+        self.send("opened", path, session.path, session.frames(), set(session.finished),
+                  session.document.is_english())
         self._report()
 
     def do_close(self) -> None:

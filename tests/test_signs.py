@@ -5,7 +5,6 @@ import pytest
 
 from conftest import add_fonts
 from pdfglot import workers
-from pdfglot.languages import LANGUAGES
 from pdfglot.markup import is_notice, signed_names
 from pdfglot.model import Keep, PdfglotError
 from pdfglot.pipeline import inspect, translate
@@ -119,4 +118,4 @@ def test_missing_pages_are_an_error(make_pdf, tmp_path, monkeypatch):
     real = pipeline.Document.recognise_all
     monkeypatch.setattr(pipeline.Document, "recognise_all", lambda *a: list(real(*a))[:2])
     with pytest.raises(PdfglotError, match="1 pages were lost"):
-        inspect(source, tmp_path / "out.pdf", language=LANGUAGES["en"])
+        inspect(source, tmp_path / "out.pdf")

@@ -1,4 +1,4 @@
-"""The languages PDFGlot can translate, and what is special about each of them."""
+"""The languages PDFGlot can translate English into, and what is special about each of them."""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ class Language:
     code: str
     name: str  # English name, for the first prompt and for messages
     prompt_name: str  # name in the Chinese prompts
-    han: bool  # written with Chinese characters
     fonts: str  # font files in the folder "fonts"
     # Unwanted words of a related language: pattern to replacement
     words: dict[str, str] = field(default_factory=dict)
@@ -24,12 +23,10 @@ class Language:
 LANGUAGES = {
     language.code: language
     for language in (
-        Language("en", "English", "英语", False, "NotoSansTC"),
         Language(
             "zh-TW",
             "Traditional Chinese (Taiwan)",
             "台灣繁體中文",
-            True,
             "NotoSansTC",
             # Words that models trained on Simplified Chinese use. Only words that cannot mean
             # something else here; the patterns keep 文字節點, 室內存放 and 文字段落 as they are.
@@ -52,7 +49,7 @@ LANGUAGES = {
                 "打印": "列印",
             },
         ),
-        Language("zh-CN", "Simplified Chinese", "简体中文", True, "NotoSansSC"),
+        Language("zh-CN", "Simplified Chinese", "简体中文", "NotoSansSC"),
     )
 }
 
@@ -70,8 +67,20 @@ def letters_for(code: str) -> dict[int, str]:
     return {ord(line[0]): line[1] for line in file.read_text(encoding="utf-8").splitlines()}
 
 
-# Pairs that were tried on real documents
-TESTED = {("en", "zh-TW"), ("zh-CN", "zh-TW")}
+TESTED = {"zh-TW"}  # those that were tried on real documents
+
+# Words that no English text can do without, and that other languages do not have
+COMMON = re.compile(r"\b(?:the|of|and|to|is|for|with|are|be|from|by|this|that|can|not)\b", re.I)
+OTHER_LETTERS = re.compile(r"[\u0400-\u1cff\u2e80-\ud7ff\uf900-\ufaff]")  # Cyrillic, Chinese, …
+
+
+def is_english(text: str) -> bool:
+    """Whether a longer text is English. A short one gets the benefit of the doubt."""
+    others = len(OTHER_LETTERS.findall(text))
+    words = len(re.findall(r"[^\W\d_]{2,}", OTHER_LETTERS.sub(" ", text)))
+    if words + others < 100:
+        return True
+    return others <= words and len(COMMON.findall(text)) > 0.03 * words
 
 
 def has_han(text: str) -> bool:

@@ -9,7 +9,6 @@ from pathlib import Path
 from .check import compare_pages
 from .document import Document, PageResult, clear_errors, save, visible_glyphs
 from .font import Fonts
-from .languages import LANGUAGES, Language
 from .layout import TextItem
 from .model import Block, Box, PageCheck, Paint, PdfglotError, UnsupportedPage
 from .progress import ProgressFile, progress_path
@@ -44,11 +43,9 @@ def _open(source: Path, target: Path) -> Iterator[Document]:
         yield document
 
 
-def _recognise(
-    document: Document, numbers: list[int], progress: Progress, language: Language
-) -> list[PageResult]:
+def _recognise(document: Document, numbers: list[int], progress: Progress) -> list[PageResult]:
     results = []
-    for result in document.recognise_all(numbers, language):
+    for result in document.recognise_all(numbers):
         progress(f"reading page {result.number}")
         results.append(result)
     if [result.number for result in results] != numbers:
@@ -74,7 +71,7 @@ def translate(
         numbers = parse_pages(pages, document.count)
         progress_file = ProgressFile(progress_path(target))
         translator = Translator(settings, fonts.has, progress_file)
-        results = _recognise(document, numbers, progress, settings.source)
+        results = _recognise(document, numbers, progress)
         blocks = [b for result in results for b in result.blocks if not b.keep]
         try:
             complete = translator.translate_blocks(
@@ -105,13 +102,12 @@ def inspect(
     target: Path,
     pages: str | None = None,
     progress: Progress = lambda text: None,
-    language: Language = LANGUAGES["en"],
 ) -> list[PageResult]:
     """Mark on the original pages what would be translated. Does not use a model."""
     fonts = Fonts()
     with _open(source, target) as document:
         numbers = parse_pages(pages, document.count)
-        results = _recognise(document, numbers, progress, language)
+        results = _recognise(document, numbers, progress)
         for result in results:
             if result.content is not None:
                 page = document.pdf.pages[result.number - 1]

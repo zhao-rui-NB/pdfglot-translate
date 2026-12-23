@@ -10,7 +10,6 @@ from pikepdf import Array, Dictionary, Name
 
 from pdfglot.document import Document
 from pdfglot.font import Fonts
-from pdfglot.languages import LANGUAGES
 
 WIDTHS = FONT_METRICS["Helvetica"][1]
 RIGHT = 280
@@ -45,7 +44,7 @@ def contents(dots=True, number="{}.1 "):
 def titles(make_pdf):
     def recognise(page):
         with Document(make_pdf(page)) as document:
-            blocks = document.recognise(1, LANGUAGES["en"]).blocks
+            blocks = document.recognise(1).blocks
         return [block for block in blocks if block.leader]
 
     return recognise
@@ -58,7 +57,7 @@ def written(make_pdf, tmp_path):
     def write(page, answer, prepare=None):
         target = tmp_path / "output.pdf"
         with Document(make_pdf(page, prepare=prepare)) as document:
-            result = document.recognise(1, LANGUAGES["en"])
+            result = document.recognise(1)
             for block in result.blocks:
                 if block.leader and not block.keep:
                     block.translation = [(answer, block.base)]
@@ -160,3 +159,30 @@ def test_links_stay(make_pdf, written, tmp_path):
     with pikepdf.open(tmp_path / "output.pdf") as pdf:
         (kept,) = pdf.pages[0].Annots
         assert [float(v) for v in kept.Rect] == [20, 163, RIGHT, 175]
+
+
+def found_titles(make_pdf, names):
+    page = "".join(row(f"3.{n} {name}", 3 * n, 180 - 14 * n) for n, name in enumerate(names, 1))
+    with Document(make_pdf(page)) as document:
+        blocks = document.recognise(1).blocks
+    return {b.source: b.keep for b in blocks if b.source}
+
+
+def test_one_word_in_capitals_is_a_name(make_pdf):
+    found = found_titles(
+        make_pdf, ["Overview", "WAIT", "PUSH / PULL", "READ (0x84)", "Error codes"]
+    )
+    kept = [name for name, keep in found.items() if keep]
+    assert kept == ["WAIT", "PUSH / PULL", "READ (0x84)"]
+
+
+@pytest.mark.parametrize("other", ["ABSOLUTE MAXIMUM RATINGS", "FEATURES"])
+def test_capitals_mean_nothing_where_all_headings_have_them(make_pdf, other):
+    found = found_titles(make_pdf, [other, "OPERATION", "CLOCK SETTINGS", "PACKAGES", "RESET"])
+    assert len(found) == 5 and not any(found.values())
+
+
+def test_stressed_words_are_translated(make_pdf):
+    assert not found_titles(make_pdf, ["Overview", "WARNING", "Error codes", "Clock", "Power"])[
+        "WARNING"
+    ]

@@ -22,7 +22,7 @@ from .analyze import NEAR_MARGIN, analyze, in_margin, normalise
 from .check import SCALE, changed_outside, is_drawn, render
 from .font import Fonts
 from .geometry import rounded
-from .languages import Language
+from .languages import is_english
 from .layout import Placed, place
 from .markup import words_of
 from .model import Around, Block, Box, Glyph, PageContent, PdfglotError, UnsupportedPage
@@ -82,7 +82,17 @@ class Document:
         self.plumber.close()
         self.pdf.close()
 
-    def recognise(self, number: int, language: Language, with_parts: bool = False) -> PageResult:
+    def is_english(self) -> bool:
+        """Judged by a few pages from the whole file."""
+        try:
+            with pdfium.PdfDocument(self.source) as document:
+                pages = sorted({round(i * (len(document) - 1) / 7) for i in range(8)})
+                texts = [document[number].get_textpage().get_text_range() for number in pages]
+        except pdfium.PdfiumError:
+            return True  # a damaged page, which says nothing about the language
+        return is_english(" ".join(texts))
+
+    def recognise(self, number: int, with_parts: bool = False) -> PageResult:
         """Find the blocks of a page. ``with_parts`` also divides what stays as it is."""
         result = PageResult(number)
         plumber_page, page = self.plumber.pages[number - 1], self.pdf.pages[number - 1]
@@ -90,22 +100,18 @@ class Document:
             content = read_page(plumber_page, page)
             glyphs = visible_glyphs(plumber_page, page, content.glyphs)
             around = self._neighbours.about(number)
-            result.blocks = analyze(
-                content, glyphs, plumber_page, around, language, with_parts=with_parts
-            )
+            result.blocks = analyze(content, glyphs, plumber_page, around, with_parts=with_parts)
             result.content = content
         except UnsupportedPage as error:
             result.skipped = str(error)
         plumber_page.close()
         return result
 
-    def recognise_all(
-        self, numbers: list[int], language: Language, with_parts: bool = False
-    ) -> Iterator[PageResult]:
+    def recognise_all(self, numbers: list[int], with_parts: bool = False) -> Iterator[PageResult]:
         """Recognise many pages, on several processor cores if it is worth it."""
-        parts = in_chunks(_recognise_part, numbers, self.source, language, with_parts)
+        parts = in_chunks(_recognise_part, numbers, self.source, with_parts)
         unpacked = ((part, data and unpack(data, self.pdf)) for part, data in parts)
-        return one_by_one(unpacked, lambda number: self.recognise(number, language, with_parts))
+        return one_by_one(unpacked, lambda number: self.recognise(number, with_parts))
 
     def write_page(self, result: PageResult, target: Path | BytesIO, fonts: Fonts) -> None:
         """Save one translated page as a file of its own."""
@@ -179,12 +185,10 @@ class Document:
                 _put_back(obj, before, "/Parent")
 
 
-def _recognise_part(
-    numbers: list[int], source: Path, language: Language, with_parts: bool
-) -> bytes:
+def _recognise_part(numbers: list[int], source: Path, with_parts: bool) -> bytes:
     """Runs in another process."""
     with Document(source) as document:
-        return pack([document.recognise(number, language, with_parts) for number in numbers])
+        return pack([document.recognise(number, with_parts) for number in numbers])
 
 
 def _entries(obj: Any) -> dict[str, Any]:

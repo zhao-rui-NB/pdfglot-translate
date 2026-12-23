@@ -13,6 +13,7 @@ from conftest import PAGE, add_fonts
 
 pytest.importorskip("pdfglot_desktop", reason="the desktop app is not installed")
 app_module = pytest.importorskip("pdfglot_desktop.app")
+from pdfglot_desktop.preferences import Preferences  # noqa: E402
 from pdfglot_desktop.render import Job, Renderer  # noqa: E402
 from pdfglot_desktop.widgets import Row, RowList  # noqa: E402
 
@@ -212,7 +213,7 @@ def test_signs_move_only_when_they_change(app):
     pages.destroy()
 
 
-def test_choosing_languages(app, make_pdf):
+def test_choosing_a_language(app, make_pdf):
     open_and_translate(app, make_pdf(*[PAGE] * 12, prepare=add_fonts))
     app.toggle_panel("translation")
     app.set_pages("2")
@@ -220,20 +221,33 @@ def test_choosing_languages(app, make_pdf):
     app.root.update()
     assert app.tab.position.page == 3
 
-    def pair():
-        return app.tab.languages
-
-    app.set_target("zh-CN")
-    assert pair() == ("en", "zh-CN")
+    app.set_language("zh-CN")
     wait(app, lambda: app.tab.frames)
     assert (app.tab.position.page, app.tab.page_range, app.tab.finished) == (3, "2", set())
-    app.set_target("en")  # the same on both sides makes no sense, so they change places
-    assert pair() == ("zh-CN", "en")
-    app.set_source("zh-TW")
-    assert pair() == ("zh-TW", "en")
-    app.swap_languages()
-    assert pair() == ("en", "zh-TW")
+    assert app.preferences.target == "zh-CN"
+    app.set_language("zh-TW")
     wait(app, lambda: app.tab.finished)  # the earlier work is still there
+
+
+def test_settings_of_older_versions(tmp_path):
+    """They could also translate into English, and had a language of the original."""
+    path = tmp_path / "preferences.json"
+    path.write_text('{"source": "zh-CN", "target": "en", "zoom": 120}', encoding="utf-8")
+    loaded = Preferences.load(path)
+    assert (loaded.target, loaded.zoom) == ("zh-TW", 120)
+
+
+def test_a_document_in_another_language(app, make_pdf):
+    text = "Die Platine liest alle Werte des Sensors und sendet sie an den Computer."
+    page = "".join(f"BT /F1 8 Tf 20 {180 - 12 * n} Td ({text}) Tj ET\n" for n in range(12))
+    path = make_pdf(page)
+    app.open(path)
+    wait(app, lambda: app.tab.frames)
+    assert "不是英文" in app.tab.message and "不是英文" in app.shown[-1]
+    count = len(app.shown)
+    app.set_language("zh-CN")  # opens it again
+    wait(app, lambda: app.tab.frames)
+    assert len(app.shown) == count
 
 
 def pull(app, grip, distance):

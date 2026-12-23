@@ -63,16 +63,6 @@ def tidy(answer: str, source: str, target: Language = LANGUAGES["zh-TW"]) -> str
     """Remove wrapping some models add and use the punctuation of the target language."""
     answer = re.sub(r"<think>.*?</think>|</?(?:target|source)>", "", answer, flags=re.S)
     answer = " ".join(answer.split())
-    if not target.han:
-        for chinese, western in {
-            "，": ", ",
-            "；": "; ",
-            "：": ": ",
-            "。": ". ",
-            "、": ", ",
-        }.items():
-            answer = answer.replace(chinese, western)
-        return " ".join(answer.translate(str.maketrans("（）？！", "()?!")).split())
     close = rf"(?<=[{HAN}）」])((?:</b\d+>)?)\s*"
     for western, chinese in {",": "，", ";": "；", ":": "：", "?": "？", "!": "！"}.items():
         answer = re.sub(close + re.escape(western) + r"(?!\w)\s*", rf"\1{chinese}", answer)
@@ -105,7 +95,7 @@ def amounts(source: str) -> list[re.Match]:
 
 def fix_amounts(source: str, answer: str, target: Language = LANGUAGES["zh-TW"]) -> str:
     """Correct the unit behind a large amount: "2.5 billion" is 2.5 十億 and not 2.5 億."""
-    for amount in amounts(source) if target.han else ():
+    for amount in amounts(source):
         if not amount["unit"]:
             continue
         value, unit = LARGE[amount["unit"]]
@@ -243,12 +233,11 @@ def reveal(answer: str, hidden: dict[str, str]) -> str:
 
 def find_problem(source: str, answer: str, target: Language = LANGUAGES["zh-TW"]) -> str | None:
     """Check what can be checked without understanding the text."""
-    chinese = has_han(TAG.sub("", source))
-    if answer == source and not chinese and not re.search(r"[a-z]{2,}", source):
+    if answer == source and not re.search(r"[a-z]{2,}", source):
         return None  # only a name, such as "PWM" or "USB DP"
-    if has_han(answer) != target.han:
-        return "模型沒有翻成中文" if target.han else "譯文裡還有中文"
-    if target.han and wrong_letters(answer, target):
+    if not has_han(answer):
+        return "模型沒有翻成中文"
+    if wrong_letters(answer, target):
         other = "簡體字" if target.code == "zh-TW" else "繁體字"
         return f"譯文有{other} {wrong_letters(answer, target)}"
     if re.search(r"[\u3040-\u30ff]", answer) and not re.search(r"[\u3040-\u30ff]", source):
@@ -278,7 +267,7 @@ def find_problem(source: str, answer: str, target: Language = LANGUAGES["zh-TW"]
     ]
     if missing:
         return f"譯文少了 {'、'.join(missing)}"
-    if target.han and wrong_amounts(source, answer):
+    if wrong_amounts(source, answer):
         return "譯文的金額不對"
     if not NUMBER_WORDS.search(source) and not re.search(
         "[一二两兩三四五六七八九十百千半]", source
@@ -290,9 +279,8 @@ def find_problem(source: str, answer: str, target: Language = LANGUAGES["zh-TW"]
         if new - old:
             return f"譯文多了數字 {'、'.join(sorted(new - old))}"
     running = QUOTED.sub(" ", plain)
-    if target.han and any(words in source for words in ENGLISH_WORDS.findall(running)):
+    if any(words in source for words in ENGLISH_WORDS.findall(running)):
         return "只翻譯了一部分"
-    longest = 8 if chinese and not target.han else 3  # Chinese needs fewer letters
-    if len(TAG.sub("", answer)) > longest * len(TAG.sub("", source)) + 20:
+    if len(TAG.sub("", answer)) > 3 * len(TAG.sub("", source)) + 20:
         return "譯文長度異常"
     return None

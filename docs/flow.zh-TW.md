@@ -57,7 +57,7 @@ flowchart TD
     columns -- 否 --> join["剩下的字接成一段一段<br/>中間隔著表格線的字不接在一起<br/>句子裡的分數、根號算一個字<br/>以下每一段分開判斷"]
     join --> content{{"只有公式、代號、<br/>商標或指令的寫法？"}}
     content -- 是 --> k4["保留英文"]
-    content -- 否 --> language{{"不是原文的語言，<br/>或太多字認不出來？"}}
+    content -- 否 --> language{{"不是英文，<br/>或太多字認不出來？"}}
     language -- 是 --> k5["保留英文"]
     language -- 否 --> yes["送去翻譯，看第 4 張圖"]
     class seen,place,table,contents,fraction,columns,content,language ask
@@ -83,10 +83,10 @@ flowchart TD
 | 可能是表格，無法確定欄位 | 至少兩列，每列有三段以上分開的文字 | `analyze.py` 的 `find_aligned_columns` |
 | 公式 | 只有一行時：數學字型，或有 =、≤ 等符號而沒有普通單字。緊貼著運算符號的名稱，以及 where、for、if、and 不算普通單字 | `markup.py` 的 `is_formula` |
 | 只有編號或符號 | 例如單獨一個「1.」或「•」 | `analyze.py` 的 `_text_block` |
-| 只有編號、代號或符號 | 例如 RW、GPIO25、PA2/TX/SCK、rxd，或單獨一個等寬大寫字，例如 YIELD | `markup.py` 的 `has_words` |
+| 只有編號、代號或符號 | 例如 RW、GPIO25、PA2/TX/SCK、rxd，或單獨一個全大寫的字，例如 PULL。同一頁的標題都用大寫時不算 | `markup.py` 的 `has_words`、`lone_names`，`analyze.py` 的 `find_names` |
 | 商標或版權標示 | 例如 © 開頭的短行 | `markup.py` 的 `is_notice` |
 | 指令的寫法 | 有待填的位置，例如 `git clone <address>` | `markup.py` 的 `is_syntax` |
-| 不是原文的語言 | 比較中文字和英文單字的數量 | `analyze.py` 的 `_text_block` |
+| 不是英文 | 中文字的數量超過英文單字的兩倍 | `analyze.py` 的 `_text_block` |
 | 有無法辨識的字元 | 平均每 10 個詞超過 1 個 | `analyze.py` 的 `_text_block` |
 | 名稱或公式，模型沒有更動 | 問過模型才知道，看第 4 張圖 | `answers.py` 的 `is_unchanged` |
 
@@ -182,4 +182,4 @@ flowchart TD
 
 `tests/test_flow.py` 會發現判斷規則的程式有變動。這時請看完上面的圖和表，把過時的地方改掉，再把下面這一行換成測試顯示的新值。
 
-<!-- rules: efce016b5e9de289 -->
+<!-- rules: f88fd74407d94665 -->
