@@ -16,7 +16,7 @@ HAN = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]")
 # Keep "Figure 3" and "3.3 V" on one line
 GLUE = re.compile(r"(?<=[A-Za-z]) (?=\d)|(?<=\d) (?=[A-Za-zΩµμ°%]{1,3}(?![A-Za-z]))")
 BREAK_AFTER = "/-_=?&."
-NOTE = re.compile(r"[^:：]{1,16}[:：]\s*")
+NOTE = re.compile(r"(?:\d+|[A-Z])(?:\.\d+)*\s+|[^:：]{1,16}[:：]\s*")  # also "2.1 "
 LABEL = re.compile(r"\S+? ?\d[\d.-]*[.:：]?\s*|\S+ [A-Z][\d.-]*[.:：]\s*")  # "表 3."
 
 

@@ -43,7 +43,7 @@ flowchart TD
 ```mermaid
 flowchart TD
     seen{{"看不見，或是轉向的字？"}} -- 是 --> k1["不碰"]
-    seen -- 否 --> place{{"在頁首、頁尾、<br/>程式碼或圖片裡？"}}
+    seen -- 否 --> place{{"在頁首、頁尾、<br/>程式碼、演算法或圖片裡？"}}
     place -- 是 --> k2["保留英文"]
     place -- 否 --> table{{"在有框線的表格裡？"}}
     table -- 是 --> cells["一格一格判斷，看第 3 張圖"]
@@ -52,7 +52,7 @@ flowchart TD
     title --> content
     contents -- 否 --> fraction{{"是獨立的分數公式嗎？<br/>橫線的上下都有字，<br/>而且不在句子裡"}}
     fraction -- 是 --> k6["整塊保留原樣"]
-    fraction -- 否 --> columns{{"像沒有框線的表格？"}}
+    fraction -- 否 --> columns{{"像沒有框線，<br/>或只有橫線的表格？"}}
     columns -- 是 --> k3["保留英文<br/>無法確定欄位"]
     columns -- 否 --> join["剩下的字接成一段一段<br/>中間隔著表格線的字不接在一起<br/>句子裡的分數、根號、求和算一個字<br/>以下每一段分開判斷"]
     join --> content{{"只有公式、代號、<br/>商標或指令的寫法？"}}
@@ -72,18 +72,18 @@ flowchart TD
 
 | 報告上的原因 | 怎麼認出來 | 程式 |
 | --- | --- | --- |
-| （不列出） | 被蓋住或看不見的字。重畫會讓它跑出來 | `document.py` 的 `visible_glyphs` |
+| （不列出） | 被蓋住或看不見的字。重畫會讓它跑出來。拿掉以後畫面沒有改變，就是看不見 | `document.py` 的 `visible_glyphs` |
 | 旋轉的文字 | 例如直著放的側邊文字 | `analyze.py` 的 `analyze` |
 | 頁首或頁尾 | 在最上或最下 9%，有頁碼或前後頁重複 | `analyze.py` 的 `find_margins` |
-| 程式碼或終端輸出 | 等寬字，也就是每個字母一樣寬 | `analyze.py` 的 `find_backgrounds`、`find_code_lines` |
+| 程式碼或終端輸出 | 等寬字，也就是每個字母一樣寬；或「Algorithm 1」標題下方，兩條橫線之間的演算法 | `reader.py` 的 `has_one_width`，`analyze.py` 的 `find_backgrounds`、`find_ruled`、`find_code_lines` |
 | 表格 | 框線圍出至少兩格 | `analyze.py` 的 `find_tables` |
 | 圖片或圖中文字 | 在圖片範圍內，或在 6 個以上靠近的圖形裡 | `analyze.py` 的 `find_figures` |
 | 目錄裡不用翻譯的部分 | 標題和頁碼中間有 5 個以上連續的點，或至少 5 行標題的右邊有對齊、由小到大的頁碼。只留點線和頁碼，標題會翻 | `contents.py` 的 `find_entries` |
 | 公式 | 分數：一條短橫線（或等號後面的一排減號）的上下各有一段置中的字，而且整塊裡有 =、×、< 等符號或下標。左右兩邊同高的部分算同一個公式。夾在句子裡的不算，那種會跟著句子搬動 | `formulas.py` 的 `find_formulas` |
-| 可能是表格，無法確定欄位 | 至少兩列，每列有三段以上分開的文字，段落旁邊的公式不算 | `analyze.py` 的 `find_aligned_columns` |
+| 可能是表格，無法確定欄位 | 至少兩列，每列有三段以上分開的文字，段落旁邊的公式不算；或三條以上切齊的橫線之間都是短文字，這種會比圖片先判斷 | `analyze.py` 的 `find_aligned_columns`、`find_ruled` |
 | 公式 | 只有一行時：數學字型，或有 =、≤ 等符號而沒有普通單字，或有 ∑、∫ 而普通單字不到 3 個。緊貼著運算符號的名稱，以及 where、for、if、and 不算普通單字 | `markup.py` 的 `is_formula` |
 | 只有編號或符號 | 例如單獨一個「1.」或「•」 | `analyze.py` 的 `_text_block` |
-| 只有編號、代號或符號 | 例如 RW、GPIO25、PA2/TX/SCK、rxd，或單獨一個全大寫的字，例如 PULL。同一頁的標題都用大寫時不算 | `markup.py` 的 `has_words`、`lone_names`，`analyze.py` 的 `find_names` |
+| 只有編號、代號或符號 | 例如 RW、GPIO25、PA2/TX/SCK、rxd，或單獨一個全大寫的字，例如 PULL。同一頁的標題都用大寫，或那個字有 -TION、-ABLE 這類英文字尾時不算。目錄或大標題裡小寫開頭的一個字，例如 mstatus，也是代號 | `markup.py` 的 `has_words`、`lone_names`，`analyze.py` 的 `find_names` |
 | 商標或版權標示 | 例如 © 開頭的短行 | `markup.py` 的 `is_notice` |
 | 指令的寫法 | 有待填的位置，例如 `git clone <address>`；或只有演算法的關鍵字，例如 end for | `markup.py` 的 `is_syntax` |
 | 不是英文 | 中文字的數量超過英文單字的兩倍 | `analyze.py` 的 `_text_block` |
@@ -186,4 +186,4 @@ flowchart TD
 
 `tests/test_flow.py` 會發現判斷規則的程式有變動。這時請看完上面的圖和表，把過時的地方改掉，再把下面這一行換成測試顯示的新值。
 
-<!-- rules: 24e1c5cf5b7287c5 -->
+<!-- rules: 66a4ebe41347647d -->

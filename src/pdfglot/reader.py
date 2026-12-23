@@ -9,6 +9,7 @@ disagree, the page is reported as unsupported instead of being edited on a guess
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, replace
 from math import hypot
 from typing import Any
@@ -86,6 +87,20 @@ def _set_stroke(state: _State, op: str, args: Any, resources: Any) -> None:
         select = tuple(f for f in state.stroke if f[0] == "CS")
         space = state.stroke_space
     state.stroke, state.stroke_space = (*select, (op, tuple(args))), space
+
+
+def has_one_width(font: Any, used: set[str]) -> bool:
+    """Whether the Latin letters are equally wide, although the font does not say so.
+
+    Letters that the document does not use may have another width, so ``used`` is looked up.
+    """
+    first = int(font.get("/FirstChar", 0))
+    widths = {chr(code): float(w) for code, w in enumerate(font.get("/Widths", []), first) if w}
+    letters = {x: width for x, width in widths.items() if x.isascii() and x.isalpha()}
+    if len(letters) < 10 or not used:
+        return False
+    usual, count = Counter(letters.values()).most_common(1)[0]
+    return count > 0.8 * len(letters) and all(letters.get(x) == usual for x in used)
 
 
 def symbol_text(font: Any, code: bytes, text: str) -> str | None:
@@ -327,13 +342,16 @@ class _Walker:
         )
 
     def _look(self, font: Any, name: str) -> tuple[bool, bool]:
-        """Whether a font is monospaced and bold, from its name and its own description."""
+        """Whether a font is monospaced and bold, from its name, its description and its widths."""
         if name not in self.looks:
             inner = font.DescendantFonts[0] if "/DescendantFonts" in font else font
             about = inner.get("/FontDescriptor", {})
             flags = int(about.get("/Flags", 0))
             heavy = flags & 1 << 18 or float(about.get("/FontWeight", 400)) >= 600
             mono = bool(MONO_FONT.search(name) or flags & 1)
+            if not mono and "symbol" not in name.lower():
+                texts = {char["text"] for char in self.chars if char["fontname"] == name}
+                mono = has_one_width(font, {x for x in texts if x.isascii() and x.isalpha()})
             self.looks[name] = mono, bool(BOLD_FONT.search(name) or heavy)
         return self.looks[name]
 

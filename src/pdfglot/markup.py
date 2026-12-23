@@ -207,6 +207,9 @@ def is_formula(text: str) -> bool:
     rest = re.sub(r"\w+(?=[(*∗+])|(?<=[*∗+])\w+|^where\b|\b(?:for|if|and)\b", " ", rest)
     words = re.findall(r"[a-z]{3,}|[A-Z][a-z]{3,}", " ".join(re.findall(r"[A-Za-z]+", rest)))
     calculates = re.search(r"[*∗×/+−≤≥≈]|\d ?- ?\d|\) ?- ?|- ?\(|= ?\w+\(|\barg m", text)
+    several = len(re.findall(r"\w = ", text)) >= 2  # such as "A = 1, B = 2"
+    if several and len(words) <= 1 and not re.search(r"[a-z]{3}:", text):
+        return not SENTENCE.search(text)
     return bool(calculates) and len(words) <= (1 if re.match(r"[A-Z][a-z]+ =", text) else 0)
 
 
