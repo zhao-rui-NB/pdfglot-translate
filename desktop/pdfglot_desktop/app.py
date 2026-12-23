@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tkinter as tk
 from collections.abc import Iterator
+from dataclasses import replace
 from math import log
 from multiprocessing.process import BaseProcess
 from pathlib import Path
@@ -25,6 +26,7 @@ from .look import Look, app_icons
 from .messages import in_chinese
 from .preferences import Preferences, data_folder
 from .render import Renderer
+from .search import Hit
 from .server import Server
 from .sidebar import PANEL_CLASSES, IconBar, Panel
 from .tab import Tab
@@ -39,6 +41,7 @@ except ImportError:  # the app works without dropping files
 SIZES = (70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 180, 200)  # percent, of the interface
 LEAST = 860, 480  # the smallest window, at 100 %
 AHEAD, KEPT_PAGES = 40, 120  # translated pages to prepare and to keep, about 150 KB each
+REPEAT = 1500  # milliseconds before a search is repeated
 POLL = 25  # milliseconds between two looks at the core and the renderer
 MODES = [
     ("joined", "拼接對照"),
@@ -59,10 +62,13 @@ class App:
         # A new person sees the guide instead of an empty window
         self.guiding = not (self.preferences.guided or self.preferences.recent)
         self.guide: Guide | None = None
+        self.current_panel: Panel | None = None
+        self.places: dict = {}  # how far the columns were scrolled before they are built again
         self.viewer: Viewer | None = None
         self.editor: Editor | None = None
         self.rescaling: str | None = None
         self.sliding: float | None = None  # zoom that the slider asks for
+        self.searching: str | None = None  # a search that is repeated soon
 
         self.can_drop = False  # files from other windows
         self.root = self._make_root()
@@ -86,7 +92,8 @@ class App:
         self.root.bind("<Configure>", self._configured)
         screen.watch_wheel(self.root, self._wheel, self._zoom_wheel, self._side_wheel)
         for key, action in {
-            "o": self.ask_file, "e": self.ask_export, "plus": lambda: self.zoom_all(1),
+            "o": self.ask_file, "e": self.ask_export, "f": self.show_search,
+            "plus": lambda: self.zoom_all(1),
             "equal": lambda: self.zoom_all(1), "minus": lambda: self.zoom_all(-1),
             "w": lambda: self.close(self.tab), "0": lambda: self.zoom_all(0),
             "KP_Add": lambda: self.zoom_all(1),
@@ -250,10 +257,10 @@ class App:
             messagebox.showwarning("PDFGlot", in_chinese(str(error)) + "\n這次先不使用詞彙表。")
             self.preferences.glossary = ""
             settings = self.settings(tab)
-        page, page_range, mode = tab.position.page, tab.page_range, tab.position.mode
-        tab.forget(mode)
+        position, page_range = tab.position, tab.page_range
+        tab.forget(position.mode)
         if keep:
-            tab.position.page, tab.page_range = page, page_range
+            tab.position, tab.page_range = replace(position, selected=None), page_range
         tab.path, tab.message = path, "正在開啟"
         self.select(tab)
 
@@ -343,6 +350,67 @@ class App:
         if self.viewer:
             self.viewer.go_to(number)
 
+    # ------------------------------------------------------------ search
+
+    def show_search(self) -> None:
+        """Open the panel, or go back to its field."""
+        if self.panel != "search":
+            self.toggle_panel("search")
+        entry = self.current_panel.entry
+        entry.focus_set()
+        entry.select_range(0, "end")
+
+    def search(self, query: str) -> None:
+        search = self.tab.search
+        search.start(query if self.tab.frames else "")
+        self.send("search", search.run, search.query)
+        self._show_found()
+
+    def _search_again(self) -> None:
+        """Soon, because the translation has changed. Many pages may change one after another."""
+        if self.panel == "search" and self.tab.search.query and not self.searching:
+            self.searching = self.root.after(REPEAT, self._repeat_search)
+
+    def _repeat_search(self) -> None:
+        self.searching = None
+        if self.panel == "search" and self.tab.search.query:
+            if self.tab.search.done:
+                self.search(self.tab.search.query)
+            else:
+                self._search_again()
+
+    def on_found(
+        self, tab: Tab, run: int, hits: list[Hit], pages: int, done: bool, more: bool
+    ) -> None:
+        if run == tab.search.run:
+            tab.search.add(hits, pages, done, more)
+            if tab is self.tab:
+                self._show_found()
+
+    def step_search(self, step: int) -> None:
+        hit = self.tab.search.step(step, self.tab.position.page)
+        if hit:
+            self.show_hit(hit)
+
+    def show_hit(self, hit: Hit) -> None:
+        self.tab.search.current = hit
+        if not self.viewer:
+            return
+        if hit.side not in self.viewer.sides:  # it would not be visible
+            self.modes.show(JOINED)
+            self._set_mode(JOINED)
+        self._show_found(reveal=True)
+
+    def _show_found(self, reveal: bool = False) -> None:
+        """The marks on the pages are there as long as the panel is open."""
+        search, is_open = self.tab.search, self.panel == "search"
+        if is_open and self.current_panel:
+            self.current_panel.refresh()
+        if self.viewer:
+            query, hit = (search.query, search.current) if is_open else ("", None)
+            if reveal or (query, hit) != (self.viewer.query, self.viewer.hit):
+                self.viewer.mark(query, hit, reveal)
+
     # ------------------------------------------------------------ translation
 
     def start_or_pause(self) -> None:
@@ -380,6 +448,8 @@ class App:
 
     def on_finished(self, tab: Tab, number: int) -> None:
         tab.stale.add(number)
+        if tab is self.tab:
+            self._search_again()
 
     def on_progress(self, tab: Tab, active: dict, finished: set[int], running: bool) -> None:
         changed = (active, finished, running) != (tab.active, tab.finished, tab.running)
@@ -393,6 +463,8 @@ class App:
 
     def on_reviews(self, tab: Tab, reviews: list[Review]) -> None:
         tab.reviews, tab.saved = reviews, "已自動儲存"
+        if tab is self.tab:
+            self._search_again()
         self._refresh()
 
     # ------------------------------------------------------------ one block
@@ -636,9 +708,10 @@ class App:
     def build(self) -> None:
         """Make everything again in the present colours and scale."""
         self.flush()
+        self._remember_places()
         for child in self.root.winfo_children():
             child.destroy()
-        self.viewer, self.editor = None, None
+        self.viewer, self.editor, self.guide = None, None, None
         self.look = look = Look(self.root, self.is_dark, self.scale, self.interface_zoom() / 100)
         c, px = look.colours, look.px
         self.root.configure(background=c.centre)
@@ -667,14 +740,29 @@ class App:
         self.panel_holder.pack_propagate(False)
         self.columns = Columns(self.root, look, self.preferences, self._show_column)
         self.panel_grip = self.columns.grip(self.root, "left")
-        self.current_panel: Panel | None = None
+        self.current_panel = None
         self.centre = tk.Frame(self.root, background=c.centre)
         self.centre.pack(side="right", fill="both", expand=True)
         self._build_centre()
         self._build_panel()
         self._refresh()
 
+    def _remember_places(self) -> None:
+        """Where the columns are scrolled to, before they are built again."""
+        self.places = {}
+        if self.current_panel:
+            self.places["panel"] = self.current_panel.scrolled()
+        if self.guide:
+            self.places["guide"] = self.guide.area.scrolled()
+        if self.editor:
+            self.places["editor"] = self._edited(), self.editor.area.scrolled()
+
+    def _edited(self) -> tuple:
+        return self.viewer.source, self.viewer.position.selected
+
     def _build_centre(self) -> None:
+        if self.guide or self.editor:
+            self._remember_places()
         for child in self.centre.winfo_children():
             child.destroy()
         self.viewer, self.editor, self.percent, self.guide = None, None, None, None
@@ -686,6 +774,7 @@ class App:
         if self.guiding:
             self.guide = Guide(self.centre, self)
             self.guide.pack(fill="both", expand=True)
+            self.guide.area.go_back(self.places.pop("guide", 0))
         elif self.tab.frames:
             self._build_document()
             self.columns.fit()
@@ -694,6 +783,7 @@ class App:
 
     def _build_panel(self) -> None:
         if self.current_panel:
+            self._remember_places()
             self.current_panel.destroy()
             self.current_panel = None
         if self.panel:
@@ -702,6 +792,8 @@ class App:
             self.panel_grip.pack(side="left", fill="y", before=self.centre)
             self.current_panel = PANEL_CLASSES[self.panel](self.panel_holder, self, self.panel)
             self.current_panel.pack(fill="both", expand=True)
+            if "panel" in self.places:
+                self.current_panel.go_back(*self.places.pop("panel"))
         else:
             self.panel_holder.pack_forget()
             self.panel_grip.pack_forget()
@@ -756,9 +848,8 @@ class App:
         Button(head, look, "匯出 PDF", self.ask_export, primary=True, height=32).pack(
             side="right", padx=px(10)
         )
-        Segments(head, look, MODES, self.tab.position.mode, self._set_mode, height=32).pack(
-            side="left", padx=(px(14), 0)
-        )
+        self.modes = Segments(head, look, MODES, self.tab.position.mode, self._set_mode, height=32)
+        self.modes.pack(side="left", padx=(px(14), 0))
         zoom = tk.Frame(head, background=c.centre)
         zoom.pack(side="left", padx=px(12))
         for text, step in (("−", -1), ("", 0), ("+", 1)):
@@ -794,6 +885,9 @@ class App:
         self.viewer.pack(side="left", fill="both", expand=True)
         if self.tab.position.selected:
             self._show_selected()
+            edited, place = self.places.pop("editor", (None, 0))
+            if edited == self._edited():
+                self.editor.area.go_back(place)
 
     def _set_mode(self, mode: str) -> None:
         self.set_preference("view", mode)
@@ -826,6 +920,9 @@ class App:
         self.panel = None if self.panel == name else name
         self._build_panel()
         self._refresh()
+        if self.panel == "search":
+            self.show_search()
+            self._search_again()  # the translation may have changed in the meantime
 
     def _refresh(self) -> None:
         """Show what has changed in the tabs, the columns and at the bottom."""
@@ -833,6 +930,7 @@ class App:
         self.icons.show(self.panel, self.tab.failed_pages().total())
         if self.current_panel:
             self.current_panel.refresh()
+        self._show_found()
         self._show_status()
 
     def _show_status(self) -> None:

@@ -32,23 +32,25 @@ class Colours:
     edge: str
     thumb: str
     done: str
+    found: str
 
 
 LIGHT = Colours(
     bar="#eff1f4", side="#f8f9fb", centre="#e3e6eb", line="#d2d6dd", text="#1e2329",
     quiet="#555e6a", hover="#e2e6ec", accent="#1766c2", on_accent="#ffffff", link="#155cb0",
     changed="#7434b8", warn="#8a3c05", field="#ffffff", edge="#b9bfc9", thumb="#b9bfc9",
-    done="#1f8a4c",
+    done="#1f8a4c", found="#ffe27a",
 )  # fmt: skip
 DARK = Colours(
     bar="#17191d", side="#1e2126", centre="#292d33", line="#383d45", text="#e4e7ec",
     quiet="#a7afbb", hover="#31363e", accent="#2a72c8", on_accent="#ffffff", link="#82b8fa",
     changed="#cba8ff", warn="#ffb978", field="#2a2e35", edge="#4b525d", thumb="#525a66",
-    done="#4cc38a",
+    done="#4cc38a", found="#75601a",
 )  # fmt: skip
 
 # Marks on the pages, which are white in both themes
 SELECTED, FAILED, KEPT, CHANGED, TRANSLATED = "#c26a08", "#b45309", "#616975", "#7434b8", "#1766c2"
+FOUND, FOUND_NOW = "#ffe566", "#ffa93d"  # words, all of them and the one in question
 FOCUS, BADGE = "#e08a1e", "#a34a08"
 ICON = Path(__file__).with_name("pdfglot.ico")
 RADIUS = 6  # of all controls
@@ -95,6 +97,7 @@ ICONS: dict[str, list[list[tuple[float, float]]]] = {
         [(12, 10), (12, 15)],
         [(12, 17.5), (12, 18)],
     ],
+    "search": [_arc(10.5, 10.5, 6, 0, 360), [(15, 15), (20.5, 20.5)]],
     "glossary": [
         [(12, 20), (10.5, 18.5), (4, 18.5), (4, 4), (10.5, 4), (12, 5.5), (12, 20)],
         [(12, 5.5), (13.5, 4), (20, 4), (20, 18.5), (13.5, 18.5), (12, 20)],

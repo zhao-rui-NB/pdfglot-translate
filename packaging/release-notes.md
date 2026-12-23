@@ -1,4 +1,10 @@
-把英文 PDF datasheet、技術文件和論文翻成繁體中文，並保留原本的排版。這是第一個正式版。
+把英文 PDF datasheet、技術文件和論文翻成繁體中文，並保留原本的排版。
+
+## 這一版的改變
+
+- **搜尋：** 左邊新增放大鏡，可以同時在原文和譯文裡找字，並在頁面上標出來。也可以按 Ctrl+F。
+- **版本號：** 在「設定」的最下面。
+- **修正：** 測試連線、重新整理模型或改設定時，畫面會停在原本的位置，不會再跳回開頭。
 
 ![PDFGlot 的畫面，左邊是原文，右邊是譯文](https://raw.githubusercontent.com/zhao-rui-NB/pdfglot-translate/vVERSION/docs/images/desktop.png)
 

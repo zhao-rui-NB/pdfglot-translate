@@ -44,6 +44,7 @@ class Entry:
     use: bool = False  # the person wants a translation although the rules keep the text
     problem: str | None = None
     unanswered: bool = False  # the server did not answer, so it is tried again
+    names: dict[str, str] = field(default_factory=dict)  # what the tags like <x1/> stand for
 
     @property
     def shown(self) -> str | None:
@@ -219,6 +220,9 @@ class Session:
             entry = saved.pop(name, None)
             if entry or block.can_translate:
                 entries[name] = entry or Entry(block.source)
+                entries[name].names = {
+                    tag: span.text for tag, span in block.spans.items() if span.protected
+                }
         for name, entry in saved.items():
             if entry.changed:  # never put old work on another block
                 self.lost.setdefault(number, {})[name] = entry
@@ -290,6 +294,17 @@ class Session:
                 source = without_marks(entry.source)
                 found.append(Review(number, name, "lost", source, "找不到原本的段落，沒有套用"))
         return found
+
+    def translations(self) -> dict[int, list[tuple[str, str]]]:
+        """Name and text of all blocks with a translation, also on pages not opened again yet."""
+        return {
+            number: [
+                (name, _readable(entry.shown, entry.names))
+                for name, entry in entries.items()
+                if entry.shown is not None
+            ]
+            for number, entries in self.entries.items()
+        }
 
     # ------------------------------------------------------------ translate
 
@@ -569,7 +584,11 @@ def without_marks(source: str) -> str:
 
 def plain(text: str, block: Block) -> str:
     """A text with tags as a person reads it."""
-    text = re.sub(r"<(x\d+)/>", lambda match: block.spans[match[1]].text, text)
+    return _readable(text, {tag: span.text for tag, span in block.spans.items()})
+
+
+def _readable(text: str, names: dict[str, str]) -> str:
+    text = re.sub(r"<(x\d+)/>", lambda match: names.get(match[1], "…"), text)
     return re.sub(r"</?b\d+>", "", text)
 
 

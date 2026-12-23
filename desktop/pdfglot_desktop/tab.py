@@ -13,6 +13,7 @@ from pdfglot.pipeline import parse_pages
 from pdfglot.session import Review
 
 from .core import serve
+from .search import Search
 from .viewer import PageData, Position
 
 
@@ -41,6 +42,7 @@ class Tab:
         self.asked: int | None = None  # page the core was asked for
         self.stale: set[int] = set()  # pages that look different now
         self.message = self.saved = ""
+        self.search = Search()
         self.exported: float | None = None  # share of a running export
 
     # ------------------------------------------------------------ process

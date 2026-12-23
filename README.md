@@ -93,7 +93,7 @@ pdfglot translate examples/demo.pdf
 
 ![桌面 App：左邊原文，右邊譯文，最右邊可以修改](docs/images/desktop.png)
 
-左右對照原文和譯文，點一段就能修改、重翻或保留原文。可以同時開好幾份文件，進度會自動儲存。支援 Windows、macOS 和 Linux，不用先裝 Python。到 [Releases](https://github.com/zhao-rui-NB/pdfglot-translate/releases/latest) 下載，那裡也寫了要選哪個檔案、第一次怎麼打開。macOS 和 Linux 版還是測試版。
+左右對照原文和譯文，點一段就能修改、重翻或保留原文。可以同時在原文和譯文裡搜尋，找到的字會標在頁面上。可以同時開好幾份文件，進度會自動儲存。支援 Windows、macOS 和 Linux，不用先裝 Python。到 [Releases](https://github.com/zhao-rui-NB/pdfglot-translate/releases/latest) 下載，那裡也寫了要選哪個檔案、第一次怎麼打開。macOS 和 Linux 版還是測試版。
 
 也可以從原始碼執行。安裝好指令版以後，在同一個虛擬環境裡再執行：
 

@@ -11,6 +11,7 @@ from time import monotonic
 from . import screen
 from .look import FOCUS, SIGN, Look, mix
 
+SETTLED = 100  # milliseconds without a change, after which a column has its height
 TIP_CHECK, TIP_TIME = 60, 4000  # milliseconds
 LONGEST_LIST = 12  # lines, a longer one scrolls, also when the screen has less room
 TURN = 1.1  # seconds for one turn of the ring
@@ -450,10 +451,17 @@ class ScrollBar(tk.Canvas):
 
 
 class ScrollArea(tk.Frame):
-    """A column of controls that scrolls if the window is too low. Put them into ``inside``."""
+    """A column of controls that scrolls if the window is too low. Put them into ``inside``.
+
+    New controls get their height little by little. The column does not become shorter before
+    that is over, or else it would move away from the place that somebody is reading.
+    """
 
     def __init__(self, parent: tk.Misc, look: Look, background: str):
         super().__init__(parent, background=background)
+        self.look = look
+        self.hold: float | None = None  # where to stay until all heights are known
+        self.timer: str | None = None
         self.canvas = tk.Canvas(
             self, background=background, highlightthickness=0, width=1, yscrollincrement=1
         )
@@ -463,12 +471,52 @@ class ScrollArea(tk.Frame):
         self.canvas.pack(side="left", fill="both", expand=True)
         self.inside = tk.Frame(self.canvas, background=background)
         item = self.canvas.create_window(0, 0, window=self.inside, anchor="nw")
-        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(item, width=e.width))
-        self.inside.bind(
-            "<Configure>", lambda e: self.canvas.configure(scrollregion=(0, 0, e.width, e.height))
-        )
+
+        def fit(event: tk.Event) -> None:
+            self.canvas.itemconfigure(item, width=event.width)
+            self._changed()
+
+        self.canvas.bind("<Configure>", fit)
+        self.inside.bind("<Configure>", lambda event: self._changed())
+
+    def scrolled(self) -> float:
+        """How far it is scrolled, in a unit that is the same for every size of the interface."""
+        top = self.canvas.canvasy(0) if self.hold is None else self.hold
+        return top / self.look.px(100)
+
+    def go_back(self, place: float) -> None:
+        """Scroll a new column to the ``place`` of the one before."""
+        self.hold = place * self.look.px(100)
+        self._changed()
+
+    def _changed(self) -> None:
+        if self.timer:
+            self.after_cancel(self.timer)
+        # Count only from a moment with nothing to do, a slow computer may still be building
+        self.timer = self.after_idle(self._wait)
+        top = self.canvas.canvasy(0) if self.hold is None else self.hold
+        self._set_height(max(self.inside.winfo_height(), top + self.canvas.winfo_height()))
+        if self.hold is not None:
+            self.canvas.yview_scroll(round(self.hold - self.canvas.canvasy(0)), "units")
+
+    def _wait(self) -> None:
+        self.timer = self.after(SETTLED, self._settle)
+
+    def _settle(self) -> None:
+        self.timer = self.hold = None
+        self._set_height(self.inside.winfo_height())
+
+    def _set_height(self, height: float) -> None:
+        self.canvas.configure(scrollregion=(0, 0, self.inside.winfo_width(), round(height)))
+
+    def destroy(self) -> None:
+        if self.timer:
+            self.after_cancel(self.timer)
+            self.timer = None
+        super().destroy()
 
     def on_wheel(self, steps: float) -> None:
+        self.hold = None
         if self.canvas.yview() != (0.0, 1.0):
             self.canvas.yview_scroll(round(steps * 60), "units")
 
@@ -542,6 +590,7 @@ class Row:
     heading: bool = False
     sign: str = ""  # see Look.sign
     hint: str = ""  # what the sign means
+    marked: tuple[int, int] = (0, 0)  # letters of the text on another colour
 
 
 class RowList(tk.Frame):
@@ -584,8 +633,23 @@ class RowList(tk.Frame):
         for row in rows:
             if row.sign in MOVES and before.get(row.key, row.sign) != row.sign:
                 self.changed[row.key] = monotonic()
+        first = self.top // self.height
+        seen = [row.key for row in self.rows[first:] if row.key is not None]
+        if self.top and seen:  # rows that come above must not push away what is being read
+            now = {row.key: index for index, row in enumerate(rows)}
+            index = next(i for i, row in enumerate(self.rows) if row.key == seen[0])
+            self.top += (now.get(seen[0], index) - index) * self.height
         self.rows, self.current = rows, current
         self.draw()
+
+    def scrolled(self) -> float:
+        """How far it is scrolled, in rows."""
+        return self.top / self.height
+
+    def go_back(self, place: float) -> None:
+        """Scroll a new list to the ``place`` of the one before, not to the current row."""
+        self.top = round(place * self.height)
+        self.canvas.bind("<Configure>", lambda event: self.draw())
 
     def reveal(self, key: object) -> None:
         """Mark a row and scroll only as far as needed to see it."""
@@ -658,6 +722,9 @@ class RowList(tk.Frame):
             note_colour = row.note_colour or c.quiet
             if self.two_lines and not row.heading:
                 text = shorten(row.text, font, width - 2 * left)
+                if row.marked[1]:
+                    a, b = (left + font.measure(text[:end]) for end in row.marked)
+                    canvas.create_rectangle(a, y + px(6), b, y + px(26), width=0, fill=c.found)
                 canvas.create_text(left, y + px(16), text=text, font=font, fill=c.text, anchor="w")
                 note = shorten(row.note, self.look.small, width - 2 * left)
                 canvas.create_text(

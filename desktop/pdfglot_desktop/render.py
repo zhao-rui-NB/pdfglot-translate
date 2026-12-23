@@ -13,6 +13,8 @@ from queue import SimpleQueue
 
 import pypdfium2 as pdfium
 
+from .find import find_on_page
+
 
 @dataclass(frozen=True)
 class Job:
@@ -20,10 +22,11 @@ class Job:
     source: Path | bytes
     index: int
     scale: float
+    query: str = ""  # find these words instead of drawing the page
 
 
 class Renderer(threading.Thread):
-    """Finished pictures appear in ``finished`` as (key, picture)."""
+    """Finished pictures, or places of words, appear in ``finished`` as (key, result)."""
 
     def __init__(self) -> None:
         super().__init__(daemon=True)
@@ -57,25 +60,27 @@ class Renderer(threading.Thread):
                     break
                 job = self._jobs.pop(0)
             try:
-                picture = self._draw(job)
+                result = self._work(job)
             except (pdfium.PdfiumError, OSError):
-                picture = None
-            self.finished.put((job.key, picture))
+                result = None
+            self.finished.put((job.key, result))
         if self._document:
             self._document.close()
 
-    def _draw(self, job: Job):
+    def _work(self, job: Job):
         if isinstance(job.source, bytes):
             with pdfium.PdfDocument(job.source) as document:
-                return self._picture(document, job)
+                return self._result(document, job)
         if job.source != self._path:
             if self._document:
                 self._document.close()
             self._document, self._path = pdfium.PdfDocument(job.source), job.source
-        return self._picture(self._document, job)
+        return self._result(self._document, job)
 
     @staticmethod
-    def _picture(document: pdfium.PdfDocument, job: Job):
+    def _result(document: pdfium.PdfDocument, job: Job):
+        if job.query:
+            return find_on_page(document, job.index, job.query)
         page = document[job.index]
         picture = page.render(scale=job.scale).to_pil().convert("RGB")
         page.close()

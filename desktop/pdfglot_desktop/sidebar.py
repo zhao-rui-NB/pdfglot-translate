@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pdfglot import __version__
 from pdfglot.client import MOST_PARALLEL, PARALLEL, is_local
 from pdfglot.languages import TESTED
 from pdfglot.model import PdfglotError
@@ -15,6 +16,7 @@ from pdfglot.translate import load_glossary
 from . import screen
 from .look import BADGE, FOCUS, Look
 from .messages import in_chinese
+from .search import MOST, Hit
 from .widgets import (
     Button,
     Choice,
@@ -33,11 +35,15 @@ if TYPE_CHECKING:
 
 PANELS = {
     "files": "檔案",
+    "search": "搜尋",
     "review": "需要查看",
     "glossary": "詞彙表",
     "translation": "翻譯設定",
     "settings": "設定",
 }
+RELEASES = "https://github.com/zhao-rui-NB/pdfglot-translate/releases"
+SIDE_NAMES = {"original": "原文", "translation": "譯文"}
+TYPING = 250  # milliseconds without a new letter before the search begins
 LANGUAGE_NAMES = {"en": "英文", "zh-TW": "繁體中文（台灣）", "zh-CN": "簡體中文"}
 
 
@@ -100,7 +106,12 @@ class IconBar(tk.Frame):
 
 
 class Panel(tk.Frame):
-    """Basis of all panels. ``refresh`` is called when something of the app has changed."""
+    """Basis of all panels. ``refresh`` is called when something of the app has changed.
+
+    ``scrolls`` is the part that a new panel scrolls to the same place, if it shows the same thing.
+    """
+
+    scrolls: ScrollArea | RowList
 
     def __init__(self, parent: tk.Misc, app: App, name: str):
         self.app, self.look = app, app.look
@@ -108,8 +119,16 @@ class Panel(tk.Frame):
         super().__init__(parent, background=c.side)
         self._add(tk.Label(self, text=PANELS[name], font=self.look.text, background=c.side,
                            foreground=c.text, anchor="w"), 10)  # fmt: skip
+        self.shows: tuple = (name,)
         self.build(px)
         self.refresh()
+
+    def scrolled(self) -> tuple[tuple, float]:
+        return self.shows, self.scrolls.scrolled()
+
+    def go_back(self, shows: tuple, place: float) -> None:
+        if shows == self.shows:
+            self.scrolls.go_back(place)
 
     def _add(self, widget: tk.Widget, above: int = 0, into: tk.Misc | None = None) -> tk.Widget:
         widget.pack(in_=into, fill="x", padx=self.look.px(14), pady=(self.look.px(above), 0))
@@ -128,7 +147,8 @@ class FilesPanel(Panel):
         self._add(Button(self, look, "開啟 PDF", app.ask_file), 10)
         self.name = self._add(Paragraph(self, look, "", font=look.bold), 12)
         self.work = Button(self, look, "", app.start_or_pause, primary=True)
-        self.pages = RowList(self, look, lambda number: app.go_to(number))
+        self.scrolls = self.pages = RowList(self, look, lambda number: app.go_to(number))
+        self.shows += app.tab, app.tab.path, len(app.tab.frames)
         opened = {str(tab.path) for tab in app.tabs}
         recent = [Path(path) for path in app.preferences.recent if path not in opened]
         if recent:
@@ -176,6 +196,8 @@ class FilesPanel(Panel):
 class ReviewPanel(Panel):
     def build(self, px) -> None:
         self.list = RowList(self, self.look, lambda key: self.app.pick(*key, reveal=True), True)
+        self.scrolls = self.list
+        self.shows += self.app.tab, self.app.tab.path
         self.list.pack(fill="both", expand=True, pady=(px(8), 0))
 
     def refresh(self) -> None:
@@ -198,6 +220,92 @@ class ReviewPanel(Panel):
         self.list.show(rows, app.tab.position.selected)
 
 
+class SearchPanel(Panel):
+    def build(self, px) -> None:
+        app, look, c = self.app, self.look, self.look.colours
+        self.typing: str | None = None
+        self.text = tk.StringVar(self, app.tab.search.query)
+        field = self._add(Field(self, look, self.text.get(), lambda text: None), 10)
+        self.entry = field.entry
+        self.entry.configure(textvariable=self.text)
+        self.text.trace_add("write", lambda *_: self._typed())
+        for key, step in (("<Return>", 1), ("<Shift-Return>", -1), ("<Down>", 1), ("<Up>", -1)):
+            self.entry.bind(key, lambda event, s=step: self._step(s))
+        self.entry.bind("<Escape>", lambda event: self.text.set(""))
+        row = self._add(tk.Frame(self, background=c.side), 8)
+        row.columnconfigure((0, 1), weight=1, uniform="half")
+        self.steps = []
+        for column, (text, step) in enumerate((("上一個", -1), ("下一個", 1))):
+            button = Button(row, look, text, lambda s=step: self._step(s))
+            button.grid(
+                row=0, column=column, sticky="ew", padx=(0, px(4)) if step < 0 else (px(4), 0)
+            )
+            self.steps.append(button)
+        self.note = self._add(Paragraph(self, look, "", c.quiet), 8)
+        self.scrolls = self.list = RowList(self, look, self._pick, True)
+        self.list.pack(fill="both", expand=True, pady=(px(8), 0))
+        self.shows += app.tab, app.tab.path, app.tab.search.query
+        self.listed: tuple = ()
+
+    def _typed(self) -> None:
+        if self.typing:
+            self.after_cancel(self.typing)
+        self.typing = self.after(TYPING, self._search)
+
+    def _search(self) -> None:
+        if self.typing:
+            self.after_cancel(self.typing)
+            self.typing = None
+        if self.text.get().strip() != self.app.tab.search.query:
+            self.app.search(self.text.get().strip())
+
+    def _step(self, step: int) -> str:
+        self._search()  # Return may come before the pause is over
+        self.app.step_search(step)
+        return "break"
+
+    def _pick(self, key: tuple) -> None:
+        self.app.show_hit(next(hit for hit in self.app.tab.search.hits if hit.key == key))
+
+    def destroy(self) -> None:
+        if self.typing:
+            self.after_cancel(self.typing)
+            self.typing = None
+        super().destroy()
+
+    def refresh(self) -> None:
+        search, tab = self.app.tab.search, self.app.tab
+        self.shows = *self.shows[:-1], search.query
+        place = search.place()
+        for button in self.steps:
+            button.enable(bool(search.hits))
+        count = f"{len(search.hits)} 個" if not search.more else f"前 {MOST} 個，其他的沒有列出"
+        if not tab.frames:
+            note = "先開啟一份 PDF，就能在原文和譯文裡找字。"
+        elif not search.query:
+            note = "在原文和譯文裡找字，不分大小寫。還沒翻譯的頁面只找原文。"
+        elif not search.done and search.fresh is None:
+            note = f"找到 {len(search.hits)} 個，正在找第 {search.pages} / {len(tab.frames)} 頁"
+        elif not search.hits:
+            note = "找不到這個字"
+        else:
+            note = f"第 {place + 1} 個，共 {count}" if place is not None else f"找到 {count}"
+        self.note["text"] = note
+        listed = search.run, len(search.hits), search.done, search.query
+        if listed != self.listed:
+            self.listed = listed
+            self.list.show([self._row(hit) for hit in search.hits])
+        current = search.current.key if search.current else None
+        if current != self.list.current:
+            self.list.reveal(current)
+
+    @staticmethod
+    def _row(hit: Hit) -> Row:
+        text, start = hit.before + hit.words + hit.after, len(hit.before)
+        note = f"第 {hit.page} 頁，{SIDE_NAMES[hit.side]}"
+        return Row(hit.key, text, note, marked=(start, start + len(hit.words)))
+
+
 class GlossaryPanel(Panel):
     def build(self, px) -> None:
         app, look, c = self.app, self.look, self.look.colours
@@ -217,14 +325,15 @@ class GlossaryPanel(Panel):
             self._add(Button(self, look, "不使用詞彙表", lambda: app.set_glossary("")), 8)
         hint = "換了詞彙表以後，已經翻好的部分不會自己改變。要重翻，請到「翻譯設定」。"
         self._add(Paragraph(self, look, hint, c.quiet), 12)
-        table = RowList(self, look, columns=True)
+        self.scrolls = table = RowList(self, look, columns=True)
+        self.shows += (path,)
         table.pack(fill="both", expand=True, pady=(px(12), 0))
         table.show(rows)
 
 
 class TranslationPanel(Panel):
     def build(self, px) -> None:
-        area = ScrollArea(self, self.look, self.look.colours.side)
+        self.scrolls = area = ScrollArea(self, self.look, self.look.colours.side)
         area.pack(fill="both", expand=True)
         self.inside = area.inside
         app, look, preferences = self.app, self.look, self.app.preferences
@@ -326,7 +435,7 @@ class TranslationPanel(Panel):
 
 class SettingsPanel(Panel):
     def build(self, px) -> None:
-        area = ScrollArea(self, self.look, self.look.colours.side)
+        self.scrolls = area = ScrollArea(self, self.look, self.look.colours.side)
         area.pack(fill="both", expand=True)
         app, look, c, inside = self.app, self.look, self.look.colours, area.inside
         preferences = app.preferences
@@ -367,11 +476,17 @@ class SettingsPanel(Panel):
         self._add(Paragraph(inside, look, hint, c.quiet), 6)
         show = Button(inside, look, "打開存放的資料夾", lambda: screen.show(app.folder))
         self._add(show, 8)
+        self._add(Paragraph(inside, look, "版本"), 16)
+        self._add(Paragraph(inside, look, f"PDFGlot {__version__}", font=look.bold), 4)
+        hint = "下載頁最上面是最新的版本。號碼比這裡大，就表示有新版。這裡不會自動檢查。"
+        self._add(Paragraph(inside, look, hint, c.quiet), 4)
+        self._add(Button(inside, look, "打開下載頁", lambda: screen.show(RELEASES)), 8)
         tk.Frame(inside, background=c.side, height=px(14)).pack()
 
 
 PANEL_CLASSES = {
     "files": FilesPanel,
+    "search": SearchPanel,
     "review": ReviewPanel,
     "glossary": GlossaryPanel,
     "translation": TranslationPanel,

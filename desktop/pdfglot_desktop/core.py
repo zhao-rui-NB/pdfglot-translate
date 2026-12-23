@@ -15,15 +15,20 @@ from multiprocessing.connection import Connection
 from pathlib import Path
 from queue import Empty, SimpleQueue
 
+import pypdfium2 as pdfium
+
 from pdfglot.client import Client
 from pdfglot.model import PdfglotError
 from pdfglot.session import Session, clear_work
 from pdfglot.translate import Settings, Translator
 
 from . import lmstudio
+from .find import Pattern, text_of
 from .messages import in_chinese
+from .search import MOST, Hit, make_hit
 
 SAVE_EVERY = 3.0  # seconds, while the model translates
+SLICE = 0.1  # seconds of searching before something else gets its turn
 WITHOUT_DOCUMENT = ("open", "models", "download", "try", "clear")
 SAMPLE = "The supply voltage must not exceed 3.6 V."
 
@@ -40,6 +45,9 @@ class Core:
         self.connection, self.folder = connection, folder
         self.session: Session | None = None
         self.work: Iterator | None = None  # the translation, if one is running
+        self.finding: Iterator | None = None  # a search
+        self.reader: pdfium.PdfDocument | None = None  # to search in
+        self.texts: dict[int, str] = {}  # of the original pages
         self.commands: SimpleQueue = SimpleQueue()
         self.saved_at = 0.0
         self._sending = threading.Lock()
@@ -59,9 +67,13 @@ class Core:
     def run(self) -> None:
         while True:
             try:
-                command = self.commands.get_nowait() if self.work else self.commands.get()
+                busy = self.work or self.finding
+                command = self.commands.get_nowait() if busy else self.commands.get()
             except Empty:
-                self._continue_work()
+                if self.finding:
+                    self._continue_finding()
+                if self.work:
+                    self._continue_work()
                 continue
             name, *values = command
             if name == "quit":
@@ -86,6 +98,10 @@ class Core:
     def do_close(self) -> None:
         if self.session:
             self._stop_work()
+            self.finding, self.texts = None, {}
+            if self.reader:
+                self.reader.close()
+                self.reader = None
             self.session.save()
             self.session.close()
             self.session = None
@@ -109,6 +125,48 @@ class Core:
     @staticmethod
     def _chinese(view):
         return replace(view, reason=in_chinese(view.reason))
+
+    # ------------------------------------------------------------ search
+
+    def do_search(self, run: int, query: str) -> None:
+        self.finding = self._find(run, query) if query else None
+
+    def _continue_finding(self) -> None:
+        try:
+            next(self.finding)
+        except StopIteration:
+            self.finding = None
+
+    def _find(self, run: int, query: str) -> Iterator[None]:
+        """Look through the originals and the translations, and send what was found in parts."""
+        pattern, translations = Pattern(query), self.session.translations()
+        hits: list[Hit] = []
+        found, count, end = 0, self.session.count, time.monotonic() + SLICE
+        for number in range(1, count + 1):
+            texts = [("original", "", self._text(number))]
+            texts += [("translation", *block) for block in translations.get(number, ())]
+            for side, name, text in texts:
+                for index, (start, stop) in enumerate(pattern.spans(text)):
+                    hits.append(make_hit((number, side, name, index), text, start, stop))
+            many = found + len(hits) >= MOST
+            if many or number == count or time.monotonic() > end:
+                hits = hits[: MOST - found]
+                found += len(hits)
+                self.send("found", run, hits, number, many or number == count, many)
+                if many:
+                    return
+                yield
+                hits, end = [], time.monotonic() + SLICE
+
+    def _text(self, number: int) -> str:
+        if number not in self.texts:
+            try:
+                if not self.reader:
+                    self.reader = pdfium.PdfDocument(self.session.source)
+                self.texts[number] = text_of(self.reader, number - 1)
+            except pdfium.PdfiumError:
+                self.texts[number] = ""  # a broken page has nothing to find
+        return self.texts[number]
 
     # ------------------------------------------------------------ translation
 
