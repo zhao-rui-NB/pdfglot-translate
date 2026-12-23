@@ -85,6 +85,13 @@ def is_notice(text: str) -> bool:
     return bool(names) and not has_words(text)
 
 
+def without_names(text: str, pieces: list[tuple[str, Glyph | None]]) -> str:
+    """The text without names with a subscript, and without divisions as in "(2 V/div)"."""
+    for match in reversed(find_names(lowered_names(pieces), text)):
+        text = text[: match.start()] + " " + text[match.end() :]
+    return re.sub(r"/ ?[Dd]iv\b", " ", text)
+
+
 def fixed_parts(pieces: list[tuple[str, Glyph | None]]) -> dict[int, int]:
     """Pieces that look right only as they are, each with the number of its part.
 

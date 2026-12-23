@@ -48,6 +48,7 @@ LARGE_SIGNS = {
     for code in codes
 }  # fmt: skip
 ROOT = "√"
+BRACKET = re.compile(r"[()\[\]{}\ue000-\uf8ff]")  # large ones may be private signs
 EXTENSION = re.compile(r"cmex|lmex|mtex", re.I)  # fonts of TeX with large brackets, sums and so on
 HANGING = re.compile(rf"{EXTENSION.pattern}|cmsy|lmsy|mtsy", re.I)
 SUBSCRIPT = 8  # such as "standby"
@@ -134,8 +135,9 @@ def make_line(glyphs: list[Glyph]) -> Line:
         last = glyph
     while pieces[-1][0] == " ":
         pieces.pop()
-    level = [g for g in ink if not g.rise] or ink
-    words = [g for g in level if not g.mono] or level  # code is often set a little smaller
+    words = [g for g in ink if not g.mono] or ink  # code is often set a little smaller
+    words = [g for g in words if not BRACKET.search(g.text)] or words  # they can be much larger
+    words = [g for g in words if not (is_raised(g) or is_lowered(g))] or words
     return Line(
         glyphs=glyphs,
         box=union(g.bbox for g in ink),

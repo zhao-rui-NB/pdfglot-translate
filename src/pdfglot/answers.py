@@ -19,7 +19,9 @@ HEADLINE = re.compile(
     r"(?<![\w-])(?=(?:[A-Z]+ )*[A-Z]{5,}(?![\w-]))(?:[A-Z]{2,} )+[A-Z]{2,}(?![\w-])"
 )
 HIDDEN = 101  # first number for the tags of hidden names, above those of styles
-UNITS = re.compile(r"[\d.]+(?:mm|cm|m|s|ms|us|µs|ns|Hz|kHz|MHz|V|mV|A|mA|W|[Bb]its?|[Bb]ytes?)")
+UNIT = r"(?:mm|cm|m|s|ms|us|[µμ]s|ns|Hz|kHz|MHz|V|mV|A|mA|[µμ]A|W|mW|[Bb]its?|[Bb]ytes?)"
+UNITS = re.compile(rf"[\d.]+{UNIT}")
+VOLTS = re.compile(r"(?<![\w.])\d+(?:\.\d+)? [mµμk]?[VAW](?![\w-])")  # units a model may leave out
 NUMBER_WORDS = re.compile(
     r"\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half|quarter|tenth|"
     r"first|second|third|once|twice|both|single|double|dual|hundred|thousand|million|"
@@ -159,7 +161,7 @@ def fixed_parts(text: str) -> list[str]:
     """
     text = HEADLINE.sub(" ", TAG.sub(" ", text).replace("I/O", "IO"))
     shouting = not re.search(rf"[a-z]{{3,}}|[{HAN}]", text)
-    found = []
+    found = VOLTS.findall(text)
     for part in re.split(r"[/\-]", " ".join(FIXED.findall(text)).replace(" ", "/")):
         part = re.sub(r"(?<=[A-Z0-9])s$|(?<=[A-Z]{2})ed$|(?<=\d)(?:st|nd|rd|th)$", "", part)
         capitals = (
@@ -172,6 +174,11 @@ def fixed_parts(text: str) -> list[str]:
 
 def contains(text: str, part: str) -> bool:
     """Whether a name or value is in the text. "3.3V" may be written "3.3 V"."""
+    if VOLTS.fullmatch(part):
+        number, unit = part.split(" ")
+        if re.search(rf"(?<![\w.]){re.escape(number)}\s?[至到~～–、/-]\s?[\d.]+\s?{unit}", text):
+            return True  # "0 V to 5 V" as "0 至 5 V"
+        part = number + unit
     pattern = re.escape(part)
     if re.fullmatch(r"[\d.]+[A-Za-z]+", part):
         pattern = re.sub(r"(?<=\d)(?=[A-Za-z])", r"\\s?", part.replace(".", r"\."))

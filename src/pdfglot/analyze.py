@@ -44,6 +44,7 @@ from .markup import (
     join_lines,
     make_markup,
     ordinary_words,
+    without_names,
     without_tags,
 )
 from .model import Around, Block, Box, Glyph, Keep, Line, Link, PageContent, Shape
@@ -187,6 +188,7 @@ class _Page:
         upright = [g for g in glyphs if g.upright]
         self.lines = make_lines(drawn_bullets(upright), borders)
         self.lines = join_stacks(self.lines, content.shapes)
+        self.typed = bool(self.lines) and mono_share(self.lines) > 0.5
         in_formulas = shapes_in(self.lines)
         bars = [shape for shape in content.shapes if shape not in in_formulas]
         self.underlines = find_underlines(bars, self.lines)
@@ -553,6 +555,14 @@ class _Page:
             return False
         if self.area_of(line) != self.area_of(last) or self._rule_between(last, line):
             return False
+        beside = [
+            x.box[0]
+            for x in lines
+            if x.box[0] > last.box[2] + 1.5 * last.size
+            and abs(x.baseline - last.baseline) < 0.3 * last.size
+        ]
+        if line.box[2] > min(beside, default=line.box[2]) + line.size:
+            return False  # it runs below the next column, so it is not a part of this one
         letters = [g for g in ink_of(last) if g.text.isalnum()] or ink_of(last)
         ends_bold, starts_bold = letters[-1].bold, ink_of(line)[0].bold
         if ends_bold != starts_bold and (all_bold(last) or all_bold(line)):
@@ -635,7 +645,9 @@ class _Page:
         # Small single words are what is left of names such as V with a low "ripple"
         low = block.size < 0.85 * self.size and len(lines) == 1
         abbreviation = letters and (low or not re.search(r"[aeiouy]", plain))
-        if symbol or abbreviation or not WORD.search(plain) or not has_words(plain):
+        words = WORD.search(plain) and has_words(plain) and has_words(without_names(plain, pieces))
+        code = " " not in plain and plain.isupper() and not self.typed and all(g.mono for g in body)
+        if symbol or abbreviation or code or not words:
             block.keep = Keep.CODE
             return block
         written = "".join(t for t, _ in pieces).strip()
