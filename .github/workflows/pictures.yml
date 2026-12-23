@@ -32,28 +32,25 @@ jobs:
           git -c user.name=ci -c user.email=ci@example.invalid commit -qm output
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" HEAD
 
-  appimage:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 25
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        turn: [1, 2, 3, 4, 5, 6]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - run: |
-          sudo apt-get update && sudo apt-get install -y tk xvfb
-          pip install -e .[dev] -e ./desktop pyinstaller==6.22.3
-          pyinstaller packaging/pdfglot.spec --noconfirm
-          export TOOLS="$RUNNER_TEMP/tools"; mkdir "$TOOLS" out
-          curl -sSfL https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage -o "$TOOLS/appimagetool"
-          curl -sSfL https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 -o "$TOOLS/runtime"
-          chmod +x "$TOOLS/appimagetool"
-          sh packaging/appimage.sh dist/PDFGlot build/pdfglot/pdfglot.png dist/x.AppImage > out/make.txt 2>&1 || true
-          ls -la dist dist/PDFGlot build/pdfglot/licences > out/ls.txt || true
-          which fusermount fusermount3 > out/fuse.txt || true
-          PDFGLOT_EXE=$PWD/dist/x.AppImage xvfb-run -a pytest tests/test_build.py > out/mount.txt 2>&1 || true
-          APPIMAGE_EXTRACT_AND_RUN=1 PDFGLOT_EXE=$PWD/dist/x.AppImage xvfb-run -a pytest tests/test_build.py > out/extract.txt 2>&1 || true
-          PDFGLOT_EXE=$PWD/dist/PDFGlot/PDFGlot xvfb-run -a pytest tests/test_build.py > out/folder.txt 2>&1 || true
-          cd out && git init -q && git checkout -q -b ci-output-appimage && git add -A
+          pip install -e .[dev] -e ./desktop
+          mkdir out
+          pytest -v > out/pytest.txt 2>&1 || true
+          cd out && git init -q && git checkout -q -b ci-output-windows-${{ matrix.turn }} && git add -A
           git -c user.name=ci -c user.email=ci@example.invalid commit -qm output
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" HEAD

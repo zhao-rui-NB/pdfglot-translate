@@ -146,7 +146,6 @@ jobs:
           retention-days: 14
 
   release:
-    if: github.ref_type == 'tag'
     needs: [windows, mac, linux]
     runs-on: ubuntu-latest
     permissions:
@@ -162,5 +161,5 @@ jobs:
           skip-decompress: true  # the portable version is a zip on purpose
       - run: |
           test "$(find files -type f | wc -l)" -eq 5
-          find files -type f -print0 | xargs -0 gh release create "$GITHUB_REF_NAME" \
-            --draft --generate-notes --title "PDFGlot ${GITHUB_REF_NAME#v}"
+          find files -type f -exec ls -l {} +
+          unzip -l files/*portable.zip | tail -1

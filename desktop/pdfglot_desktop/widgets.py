@@ -356,7 +356,12 @@ class Choice(Button):
         """Close the list with a click elsewhere in the window, or with a change to another app."""
         window = self.winfo_toplevel()
         events = "<Button-1>", "<Deactivate>"
-        names = [window.bind(event, lambda e: self._close(), add="+") for event in events]
+
+        def leave(event: tk.Event) -> None:
+            if event.widget is not self:  # a click on the box itself closes the list anyway
+                self._close()
+
+        names = [window.bind(event, leave, add="+") for event in events]
 
         def forget(event: tk.Event) -> None:
             if event.widget is popup:  # it hears of the parts of the list too
