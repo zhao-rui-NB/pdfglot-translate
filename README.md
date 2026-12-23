@@ -1,8 +1,5 @@
 <h1>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-zh-dark.svg">
-    <img src="docs/images/readme-zh-light.svg" alt="PDFGlot" width="640">
-  </picture>
+  <img src="docs/images/readme-zh.svg" alt="PDFGlot" width="640">
 </h1>
 
 用自己電腦上的 AI 模型，把英文 PDF datasheet 和技術文件翻成繁體中文，並保留原本的排版。

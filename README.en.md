@@ -1,8 +1,5 @@
 <h1>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-en-dark.svg">
-    <img src="docs/images/readme-en-light.svg" alt="PDFGlot" width="640">
-  </picture>
+  <img src="docs/images/readme-en.svg" alt="PDFGlot" width="640">
 </h1>
 
 [繁體中文](README.md)
