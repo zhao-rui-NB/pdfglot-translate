@@ -68,6 +68,14 @@ that make no difference are not touched.
 **Comparison.** Pages are rendered at two zoom levels. A difference counts only if it is
 visible at both, because rounding can move a letter by one pixel at a certain zoom.
 
+**Looking for faults.** Comparing old and new results shows what a change of the rules did, but not
+what was wrong before. `tools/find_faults.py` compares a translated page with its original and lists
+text on other text, lines or pictures, text outside of the page, changed fractions, lost subscripts,
+numbers and names, words torn apart, and text that is gone. It uses none of the rules in `src/`,
+because it would overlook the same things. `tools/try_layout.py` does this for a folder of PDFs with a
+stand-in instead of a model and counts the pages with faults. Both can be wrong, so look at the
+pictures of the pages. They do not judge the meaning of a translation.
+
 **Tags for styles.** Bold and coloured text is sent as `<b1>…</b1>`, code words and
 addresses as `<x1/>`, which the model cannot change. An answer with missing tags, names or
 values is requested again; if it still fails, the English stays and the report lists it.
