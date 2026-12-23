@@ -240,13 +240,14 @@ def find_gutters(rows: list[list[Glyph]]) -> list[float]:
     A gap between words can be as wide as a gutter, but not at the same place in most rows.
     """
     gaps: list[tuple[int, float, float]] = []
-    extents = {}
+    extents, sizes = {}, {}
     for number, row in enumerate(rows):
         ink = sorted((g for g in row if g.text.strip()), key=lambda g: g.bbox[0])
         if not ink:
             continue
         left, right = ink[0].bbox[0], max(g.bbox[2] for g in ink)
         extents[number] = left, right
+        sizes[number] = ink[0].size
         for a, b in pairwise(ink):
             size = max(a.size, b.size)
             # Text on both sides must be wide, unlike list markers and line numbers
@@ -258,15 +259,19 @@ def find_gutters(rows: list[list[Glyph]]) -> list[float]:
         x = max(
             ((a + b) / 2 for _, a, b in gaps), key=lambda x: sum(a <= x <= b for _, a, b in gaps)
         )
-        open_rows = {n for n, a, b in gaps if a <= x <= b}
+        beside = {n for n, a, b in gaps if a <= x <= b}
+        # Rows of columns that are not at the same height have only one of them
+        near = 3 * statistics.median(sizes[n] for n in beside)
+        ending = {n for n, (_, right) in extents.items() if x - near < right < x}
+        starting = {n for n, (left, _) in extents.items() if x < left < x + near}
+        if min(len(ending), len(starting)) >= 8:
+            beside |= ending | starting
         crossing = sum(
-            n not in open_rows and extents[n][0] < x < extents[n][1]
-            for n in range(min(open_rows), max(open_rows) + 1)
+            n not in beside and extents[n][0] < x < extents[n][1]
+            for n in range(min(beside), max(beside) + 1)
             if n in extents
         )
-        if len(open_rows) < 8:
-            break
-        if len(open_rows) >= 3 * crossing:
+        if len(beside) >= max(8, 3 * crossing):
             found.append(x)
         gaps = [g for g in gaps if not g[1] <= x <= g[2]]
     return found
