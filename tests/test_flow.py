@@ -8,7 +8,8 @@ from pdfglot.model import Keep
 
 ROOT = Path(__file__).parents[1]
 SOURCE = ROOT / "src" / "pdfglot"
-RULES = "analyze.py", "answers.py", "lines.py", "markup.py", "translate.py"  # what the charts show
+# What the charts show
+RULES = "analyze.py", "answers.py", "contents.py", "lines.py", "markup.py", "translate.py"
 CHARTS = (ROOT / "docs" / "flow.zh-TW.md").read_text(encoding="utf-8")
 
 

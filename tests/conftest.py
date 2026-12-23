@@ -11,7 +11,7 @@ import pytest
 from pikepdf import Array, Dictionary, Name, String
 
 from pdfglot.translate import Settings
-from windows import app  # noqa: F401  a fixture for all tests with a window
+from windows import app, clear_windows  # noqa: F401  fixtures for tests with a window
 
 
 @pytest.fixture

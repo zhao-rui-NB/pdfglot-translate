@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import tkinter as tk
 from collections.abc import Iterator
 from dataclasses import replace
@@ -121,7 +122,8 @@ class App:
             except (tk.TclError, RuntimeError):
                 if tk._default_root is not before:  # half made, it would keep the app running
                     tk._default_root.destroy()
-                sleep(0.2)
+            gc.collect()  # here, because Tk crashes if another thread clears a window away
+            sleep(0.2)
         return tk.Tk(className="PDFGlot")  # files cannot be dropped, but everything else works
 
     def run(self) -> None:
@@ -140,6 +142,13 @@ class App:
             self._show_status()
 
     def _poll(self) -> None:
+        """Again and again, also after an error. Otherwise the window would never change again."""
+        try:
+            self._take_events()
+        finally:
+            self.root.after(POLL, self._poll)
+
+    def _take_events(self) -> None:
         for _ in range(200):  # leave time for the mouse and the keyboard
             if self.events.empty():
                 break
@@ -150,7 +159,6 @@ class App:
         if self.viewer:
             self.viewer.take_pictures()
             self._ask_for_pages()
-        self.root.after(POLL, self._poll)
 
     def _ask_for_pages(self) -> None:
         """One page at a time, so that scrolling does not fill the queue of the core."""

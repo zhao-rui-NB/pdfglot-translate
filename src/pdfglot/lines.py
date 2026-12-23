@@ -38,6 +38,7 @@ SYMBOLS = {
 }  # fmt: skip
 SUBSCRIPT = 8  # such as "standby"
 SUPERSCRIPT = 6  # letters, as in (1)(2)
+NOTES = re.compile(r"(?:\(\w\)){3,}|\d(?:,\d)+")  # more of them, or 1, 2, 3, 4
 ADDRESS = re.compile(r"(?:https?://|www\.)\S+|\S+@\S+\.\w+")
 BESIDE_BORDER = 0.6  # width of a gap with a border in it, in letter sizes
 GUTTER = 0.8  # smallest gap between text columns, as a multiple of the font size
@@ -187,7 +188,7 @@ def add_superscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
                 text = "".join(g.text for g in group)
                 note = MARKER.fullmatch(text) and ink  # as (1) before the text of a footnote
                 if (
-                    len(group) <= SUPERSCRIPT
+                    (len(group) <= SUPERSCRIPT or NOTES.fullmatch(text))
                     and (
                         any(-0.35 * size < start - box[2] < 0.3 * size for box in ink)
                         or (note and 0 < min(box[0] for box in ink) - end < 1.5 * size)

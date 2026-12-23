@@ -43,11 +43,14 @@ flowchart TD
 ```mermaid
 flowchart TD
     seen{{"看不見，或是轉向的字？"}} -- 是 --> k1["不碰"]
-    seen -- 否 --> place{{"在頁首、頁尾、程式碼、<br/>圖片或目錄裡？"}}
+    seen -- 否 --> place{{"在頁首、頁尾、<br/>程式碼或圖片裡？"}}
     place -- 是 --> k2["保留英文"]
     place -- 否 --> table{{"在有框線的表格裡？"}}
     table -- 是 --> cells["一格一格判斷，看第 3 張圖"]
-    table -- 否 --> columns{{"像沒有框線的表格？"}}
+    table -- 否 --> contents{{"是目錄的一行嗎？<br/>標題、點線或空白、頁碼"}}
+    contents -- 是 --> title["只拿標題往下判斷<br/>編號、點線和頁碼留著"]
+    title --> content
+    contents -- 否 --> columns{{"像沒有框線的表格？"}}
     columns -- 是 --> k3["保留英文<br/>無法確定欄位"]
     columns -- 否 --> join["剩下的字接成一段一段<br/>中間隔著表格直線的字不接在一起<br/>以下每一段分開判斷"]
     join --> content{{"只有公式、代號、<br/>商標或指令的寫法？"}}
@@ -55,7 +58,7 @@ flowchart TD
     content -- 否 --> language{{"不是原文的語言，<br/>或太多字認不出來？"}}
     language -- 是 --> k5["保留英文"]
     language -- 否 --> yes["送去翻譯，看第 4 張圖"]
-    class seen,place,table,columns,content,language ask
+    class seen,place,table,contents,columns,content,language ask
     class k1,k2,k3,k4,k5 keep
     class yes ok
     classDef ask fill:#dbeafe,stroke:#1766c2,color:#10243a
@@ -73,7 +76,7 @@ flowchart TD
 | 程式碼或終端輸出 | 等寬字，也就是每個字母一樣寬 | `analyze.py` 的 `find_backgrounds`、`find_code_lines` |
 | 表格 | 框線圍出至少兩格 | `analyze.py` 的 `find_tables` |
 | 圖片或圖中文字 | 在圖片範圍內，或在 6 個以上靠近的圖形裡 | `analyze.py` 的 `find_figures` |
-| 目錄 | 一行裡有 5 個以上連續的點 | `analyze.py` 的 `find_contents` |
+| 目錄裡不用翻譯的部分 | 標題和頁碼中間有 5 個以上連續的點，或至少 5 行標題的右邊有對齊、由小到大的頁碼。只留點線和頁碼，標題會翻 | `contents.py` 的 `find_entries` |
 | 可能是表格，無法確定欄位 | 至少兩列，每列有三段以上分開的文字 | `analyze.py` 的 `find_aligned_columns` |
 | 公式 | 數學字型，或有 =、≤ 等符號而沒有普通單字 | `markup.py` 的 `is_formula` |
 | 只有編號或符號 | 例如單獨一個「1.」或「•」 | `analyze.py` 的 `_text_block` |
@@ -163,7 +166,7 @@ flowchart TD
 | 譯文的金額不對 | 例如 2.5 billion 沒有寫成 2.5 十億，或 NT$ 變成美元 |
 | 只翻譯了一部分 | 連續四個以上的英文單字和原文一樣 |
 | 譯文長度異常 | 比原文的 3 倍再加 20 個字還長 |
-| 譯文混入了下一段的內容 | 短標題會附上下一段給模型參考，結果也翻了 |
+| 譯文混入了下一段的內容 | 短標題會附上下一段（目錄附上前後各 3 個標題）給模型參考，結果也翻了 |
 | 字型缺少譯文裡的字 | 內建的中文字型沒有這個字 |
 | 譯文放不進原本的位置 | 縮到 85% 還是放不下 |
 | 模型伺服器沒有成功回答 | 連不上、逾時，或伺服器拒絕 |
@@ -176,4 +179,4 @@ flowchart TD
 
 `tests/test_flow.py` 會發現判斷規則的程式有變動。這時請看完上面的圖和表，把過時的地方改掉，再把下面這一行換成測試顯示的新值。
 
-<!-- rules: d20e1517db67ea3f -->
+<!-- rules: e3d1b82e142e28c2 -->

@@ -10,6 +10,7 @@ and draws new text on top. Everything else keeps its original instructions.
 | `reader.py` | Text, position, font and colour of every glyph, and the instruction that draws it |
 | `lines.py` | Puts glyphs together to lines; tells how a line starts and ends |
 | `analyze.py` | Paragraphs, headings and lists; finds sentences in table cells; marks code and figure text |
+| `contents.py` | Finds the titles, dots and page numbers in a table of contents |
 | `markup.py` | Text of a block as the model gets it, with tags instead of styles |
 | `client.py` | Requests to the model server: key, retries, options a model does not accept |
 | `progress.py` | File with finished translations, to continue after a stop |
