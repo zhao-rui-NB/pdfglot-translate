@@ -16,6 +16,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y tk xvfb
-      - run: pip install -e .[dev] -e ./desktop
+      # The second one names the failed test on the page of the run
+      - run: pip install -e .[dev] -e ./desktop pytest-github-actions-annotate-failures
       - run: ruff check .
       - run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} pytest
