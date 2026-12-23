@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from math import prod
 
 from .languages import HAN, LANGUAGES, Language, has_han, letters_for
 from .lines import SENTENCE
@@ -31,6 +32,21 @@ ENGLISH_WORDS = re.compile(r"\b(?:[a-z]{2,} ){3,}[a-z]{2,}\b")  # part of a sent
 QUOTED = re.compile('["“”][^"“”]*["“”]|[「『][^」』]*[」』]')
 MEASURE = "個種次條項組位倍對層段顆份隻台"  # stand between a number and what is counted
 NUMERALS = {"1": "一", "2": "二兩雙", "3": "三", "4": "四", "5": "五", "6": "六", "8": "八"}
+# Money and large amounts. Models often take a billion for 億, which is ten times less
+AMOUNT = re.compile(
+    r"(?P<currency>(?:\b[A-Z]{1,3})?\$|€|£|¥)?\s?(?P<number>\d[\d,]*(?:\.\d+)?)"
+    r"(?:\s(?P<unit>million|billion|trillion)\b)?"
+)
+LARGE = {"million": (10**6, "百萬"), "billion": (10**9, "十億"), "trillion": (10**12, "兆")}
+LARGE_LETTERS = {
+    "十": 10, "百": 100, "千": 1000, "萬": 10**4, "万": 10**4, "億": 10**8, "亿": 10**8,
+    "兆": 10**12,
+}  # fmt: skip
+LARGE_UNIT = rf"[{''.join(LARGE_LETTERS)}]+|(?:million|billion|trillion)\b"
+CURRENCIES = {  # how Chinese may write them, and what it must not say instead
+    "NT$": (r"NT\$|[台臺]幣|台币", r"美[元金]"),
+    "US$": (r"US\$|美[元金]", r"[台臺]幣|台币"),
+}
 # Numbers that a translation may add: what the original says, and how the translation writes it
 ADDED = {
     "0": (r"\b(?:clear|reset)(?:s|ed|ing)?\b", r"(?:為|成|至|到)\s?0(?!\d)"),
@@ -77,6 +93,53 @@ def use_local_words(
         if not re.search(pattern, chosen):
             answer = re.sub(pattern, word, answer)
     return answer
+
+
+def amounts(source: str) -> list[re.Match]:
+    """Those with a unit that is easy to get wrong, or with one of the known currencies."""
+    found = AMOUNT.finditer(TAG.sub("", source))
+    return [amount for amount in found if amount["unit"] or amount["currency"] in CURRENCIES]
+
+
+def fix_amounts(source: str, answer: str, target: Language = LANGUAGES["zh-TW"]) -> str:
+    """Correct the unit behind a large amount: "2.5 billion" is 2.5 十億 and not 2.5 億."""
+    for amount in amounts(source) if target.han else ():
+        if not amount["unit"]:
+            continue
+        value, unit = LARGE[amount["unit"]]
+        if target.code == "zh-CN":
+            unit = {"百萬": "百万", "十億": "十亿", "兆": "万亿"}[unit]
+
+        def replace(match: re.Match, value: int = value, unit: str = unit) -> str:
+            return match[0] if _large(match[2]) == value else f"{match[1]} {unit}"
+
+        number = rf"((?<![\d.,]){re.escape(amount['number'])})\s?({LARGE_UNIT})"
+        answer = re.sub(number, replace, answer)
+    return answer
+
+
+def _large(unit: str) -> int:
+    """0 for an English word, which has to be replaced."""
+    return prod(LARGE_LETTERS.get(letter, 0) for letter in unit)
+
+
+def wrong_amounts(source: str, answer: str) -> list[str]:
+    """Amounts whose unit or currency is not next to the number in the translation."""
+    answer = TAG.sub("", answer)
+    found = []
+    for amount in amounts(source):
+        wanted, other = CURRENCIES.get(amount["currency"] or "", ("", "$^"))
+        number = rf"(?<![\d.,]){re.escape(amount['number'])}(?![\d,]|\.\d)\s?({LARGE_UNIT})?"
+        for match in re.finditer(number, answer):
+            after = answer[match.end() :][:4]
+            value = _large(match[1]) if match[1] else 1
+            unit = value == (LARGE[amount["unit"]][0] if amount["unit"] else 1)
+            near = re.search(wanted, answer[: match.start()][-6:] + " " + after)
+            if unit and near and not re.search(other, after):
+                break
+        else:
+            found.append(amount[0].strip())
+    return found
 
 
 def is_unchanged(source: str, answer: str) -> bool:
@@ -126,6 +189,8 @@ def in_other_form(source: str, answer: str, part: str) -> bool:
         return True
     if part == "0" and re.search("[清歸]零", answer):
         return True
+    if f"{part}$" in CURRENCIES and f"{part}$" in source:
+        return bool(re.search(CURRENCIES[f"{part}$"][0], answer))
     if re.search(rf"\b{re.escape(part)}(?:st|nd|rd|th|-[a-z]+)\b", source):
         return any(letter in answer for letter in numerals)
     date = re.fullmatch(r"0\d", part) and re.search(rf"\b{part} [A-Z][a-z]+ \d{{4}}\b", source)
@@ -205,6 +270,8 @@ def find_problem(source: str, answer: str, target: Language = LANGUAGES["zh-TW"]
     ]
     if missing:
         return f"譯文少了 {'、'.join(missing)}"
+    if target.han and wrong_amounts(source, answer):
+        return "譯文的金額不對"
     if not NUMBER_WORDS.search(source) and not re.search(
         "[一二两兩三四五六七八九十百千半]", source
     ):

@@ -20,6 +20,7 @@ from .lines import (
     content_start,
     drawn_bullets,
     end_with_next_word,
+    find_underlines,
     ink_of,
     is_new_line,
     is_symbol,
@@ -51,6 +52,27 @@ WORD = re.compile(rf"[A-Za-z]{{2,}}|[{HAN}]")
 SHORT = 3  # words; a heading such as "Run" cannot be translated without context
 MARGIN = 0.09  # share of the page height where running headers and footers sit
 NEAR_MARGIN = 0.15  # some sit further inside, but so do many headings
+
+
+def body_size(glyphs: list[Glyph]) -> float:
+    sizes = Counter(round(g.size, 1) for g in glyphs if g.text.strip())
+    return sizes.most_common(1)[0][0] if sizes else 10.0
+
+
+def upright_borders(plumber_page: Any, least: float) -> list[Box]:
+    """Upright lines that are higher than a line of text, also if they are drawn row by row."""
+    parts = sorted(
+        (round(e["x0"]), e["top"], e["bottom"], e["x0"])
+        for e in plumber_page.edges
+        if e["orientation"] == "v"
+    )
+    found: list[Box] = []
+    for column, top, bottom, x in parts:
+        if found and round(found[-1][0]) == column and top <= found[-1][3] + 2:
+            found[-1] = (*found[-1][:3], max(bottom, found[-1][3]))
+        else:
+            found.append((x, top, x, bottom))
+    return [box for box in found if box[3] - box[1] >= least]
 
 
 def is_white(shape: Shape) -> bool:
@@ -140,16 +162,17 @@ class _Page:
         source: Language,
         watermarks: set[Box],
         with_parts: bool,
+        borders: list[Box],
     ):
         self.with_parts = with_parts
         self.source = source
         self.watermarks = watermarks
         self.content = content
         self.vocabulary = vocabulary
-        sizes = Counter(round(g.size, 1) for g in glyphs if g.text.strip())
-        self.size = sizes.most_common(1)[0][0] if sizes else 10.0  # of the body text
+        self.size = body_size(glyphs)
         upright = [g for g in glyphs if g.upright]
-        self.lines = make_lines(drawn_bullets(upright))
+        self.lines = make_lines(drawn_bullets(upright), borders)
+        self.underlines = find_underlines(content.shapes, self.lines)
         self.blocks: list[Block] = []
         self.chips: list[Shape] = []
         self.areas: list[Box] = []  # coloured boxes that contain whole lines
@@ -532,7 +555,7 @@ class _Page:
         if not pieces:
             block.keep = Keep.MARKER
             return block
-        make_markup(block, pieces, self.chips, self.content.links)
+        make_markup(block, pieces, self.chips, self.underlines, self.content.links)
         # Hyphens at the end of a line are not in the text, but have to go as well
         used = set(block.glyphs)
         ends = [ink_of(line)[-1] for line in lines[:-1]]
@@ -577,6 +600,28 @@ class _Page:
             for part in block.parts:
                 part.keep = part.keep or block.keep
 
+    def find_centred(self) -> None:
+        """Titles in the middle of the page, of their column, or above their table."""
+        text = [
+            line.box for block in self.blocks if block.keep != Keep.MARGIN for line in block.lines
+        ]
+        if not text:
+            return
+        columns = [union(text)]
+        columns += [b.box for b in self.blocks if b.kind == "table" or len(b.lines) >= 3]
+        for block in self.blocks:
+            if block.keep or block.cell or block.kind == "item" or len(block.lines) > 4:
+                continue
+            boxes, size = [line.box for line in block.lines], block.size
+            same = sum(abs(box[0] - boxes[0][0]) < 1 for box in text)
+            if same > sum(abs(box[0] - boxes[0][0]) < 1 for box in boxes):
+                continue  # several lines start here, so they are aligned at the left
+            for left, _, right, _ in columns:
+                sides = [(box[0] - left, right - box[2]) for box in boxes]
+                if all(min(a, b) > 1.5 * size and abs(a - b) < 0.4 * size for a, b in sides):
+                    block.centred, block.indent = True, 0
+                    break
+
     def set_space(self) -> None:
         """How far a translation may extend without running into anything."""
         content = self.content
@@ -584,7 +629,9 @@ class _Page:
         solid = [
             s.bbox
             for s in content.shapes
-            if s not in self.chips and not (s.curved and self._is_watermark(s.bbox))
+            if s not in self.chips
+            and s not in self.underlines
+            and not (s.curved and self._is_watermark(s.bbox))
         ]
         lookup = set(solid)
         for block in (*self.blocks, *(part for b in self.blocks for part in b.parts)):
@@ -624,7 +671,14 @@ class _Page:
             limits = [b[3] for b in around]
             limits += [b[1] for b in inner if b[1] >= bottom - 1 and b[0] < right and b[2] > left]
             floor = min([(1 - MARGIN) * content.height, *limits]) - 0.3 * block.size
-            if block.centred and block.cell:
+            if block.centred and not block.cell:
+                before = [b[2] for b in inner if b[1] < bottom and b[3] > top and b[2] <= left]
+                start, end = min(c[0] for c in [block.box, *columns]), max(right, block.box[2])
+                middle = (block.box[0] + block.box[2]) / 2
+                half = min(end - middle, middle - max([start, *(x + 4 for x in before)]))
+                half = max(half, (block.box[2] - block.box[0]) / 2)
+                left, right = middle - half, middle + half
+            elif block.centred:
                 edge = min(3, block.box[0] - block.cell[0])
                 left, right = block.cell[0] + edge, block.cell[2] - edge
             block.space = (left, block.lines[0].baseline, right, max(bottom, floor))
@@ -651,7 +705,8 @@ def analyze(
 
     ``with_parts`` also divides kept tables and drawings, for a person who chooses by hand.
     """
-    page = _Page(content, glyphs, around.vocabulary, source, around.images, with_parts)
+    borders = upright_borders(plumber_page, 2.5 * body_size(glyphs))
+    page = _Page(content, glyphs, around.vocabulary, source, around.images, with_parts, borders)
     page.find_margins(around)
     page.find_backgrounds()
     page.find_tables(plumber_page)
@@ -662,6 +717,7 @@ def analyze(
     page.blocks += page.paragraphs(page.lines)
     if with_parts:
         page.divide()
+    page.find_centred()
     page.set_space()
     turned = [g for g in glyphs if not g.upright and g.text.strip()]
     if turned:

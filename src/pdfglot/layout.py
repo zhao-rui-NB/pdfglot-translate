@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 from .font import Fonts
-from .model import Block, Box, Glyph, Paint, Span
+from .model import Block, Box, Glyph, Paint, Shape, Span
 
 SIZES = (1.0, 0.95, 0.9, 0.85)
 NO_START = set("，。、；：？！）」』】》〉…‧·%,.;:?!)]}”’")
@@ -196,6 +196,10 @@ def _wrap(
     return [line for line in lines if line]
 
 
+def _baseline_over(block: Block, bar: Shape) -> float:
+    return max(line.baseline for line in block.lines if line.baseline < bar.bbox[3])
+
+
 def _set(
     block: Block,
     lines: list[list[_Unit]],
@@ -217,6 +221,7 @@ def _set(
         starts: dict[int, tuple[Span, float, float]] = {}
         run: TextItem | None = None
         owner = None
+        bars: list[tuple[Shape, float, float]] = []
         for unit in line:
             start = x
             x += unit.before
@@ -234,6 +239,11 @@ def _set(
                 placed.texts.append(run)
                 owner = unit.span
             x += unit.width + unit.after
+            if unit.span.underline:
+                same = bars and bars[-1][0].paint.fill == unit.span.underline.paint.fill
+                if same and start - bars[-1][2] < 0.4 * size:  # also under a space between
+                    start = bars.pop()[1]
+                bars.append((unit.span.underline, start, x))
             if unit.span is not block.base:
                 begin = starts.get(id(unit.span), (unit.span, start, x))[1]
                 starts[id(unit.span)] = (unit.span, begin, x)
@@ -246,6 +256,9 @@ def _set(
                 placed.fills.append(FillItem((x0, top, x1, bottom), shape.paint, radius))
             if span.link:
                 placed.links.append((span, (x0, y - 0.85 * size, x1, y + 0.25 * size)))
+        for shape, x0, x1 in bars:
+            top, bottom = (y + (v - _baseline_over(block, shape)) * scale for v in shape.bbox[1::2])
+            placed.fills.append(FillItem((x0, top, x1, bottom), shape.paint, 0))
         edge = max(edge, x)
     placed.box = (begin_x, baseline - size, edge, y + 0.3 * size)
     return placed

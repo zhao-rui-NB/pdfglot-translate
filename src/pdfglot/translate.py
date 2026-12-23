@@ -19,6 +19,7 @@ from .answers import (
     TAG,
     contains,
     find_problem,
+    fix_amounts,
     fixed_parts,
     hide,
     in_other_form,
@@ -26,6 +27,7 @@ from .answers import (
     reveal,
     tidy,
     use_local_words,
+    wrong_amounts,
 )
 from .client import Client, RequestFailed
 from .languages import LANGUAGES, Language, has_han
@@ -165,7 +167,8 @@ class Translator:
 
     def _answer(self, prompt: _Prompt, source: str) -> str:
         answer = tidy(self.ask(prompt.text), source, self.target)
-        return use_local_words(answer, self.settings.glossary.values(), self.target)
+        answer = use_local_words(answer, self.settings.glossary.values(), self.target)
+        return fix_amounts(source, answer, self.target)
 
     def _problem(self, prompt: _Prompt, source: str, answer: str) -> str | None:
         # Chinese is much shorter than other languages
@@ -207,6 +210,8 @@ class Translator:
                 if not contains(plain_answer(answer), part)
                 and not in_other_form(source, plain_answer(answer), part)
             }
+            if self.target.han:
+                lost |= set(wrong_amounts(source, answer))
             if any(not contains(answer, name) for name in names):
                 prompts.sort(key=lambda p: p.kind != "names")  # most likely to help, so next
             problem = problem or reason
@@ -224,7 +229,7 @@ class Translator:
         for prompt in make_prompts(text, "", self._terms_in(text), [], self.target):
             answer = self._answer(prompt, text)
             if sorted(TAG.findall(answer)) == sorted(TAG.findall(text)):
-                answer = reveal(answer, hidden)
+                answer = fix_amounts(source, reveal(answer, hidden), self.target)
                 if not self._problem(prompt, source, answer):
                     return answer
         return None

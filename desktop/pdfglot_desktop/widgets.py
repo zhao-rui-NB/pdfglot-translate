@@ -12,7 +12,7 @@ from . import screen
 from .look import FOCUS, SIGN, Look, mix
 
 TIP_CHECK, TIP_TIME = 60, 4000  # milliseconds
-LONGEST_LIST = 12  # lines, a longer one scrolls
+LONGEST_LIST = 12  # lines, a longer one scrolls, also when the screen has less room
 TURN = 1.1  # seconds for one turn of the ring
 MOVES = {"done": 0.45, "review": 0.4}  # signs that move once when they appear, in seconds
 
@@ -296,7 +296,7 @@ class Field(Rounded):
 
     def finish(self) -> None:
         """Hand over what was typed, if it is new."""
-        if self.entry.get() != self.value:
+        if self.winfo_exists() and self.entry.get() != self.value:
             self.value = self.entry.get()
             self.done(self.value)
 
@@ -340,8 +340,13 @@ class Choice(Button):
         rows.pack(fill="both", expand=True, pady=look.px(4))
         needed = max(look.text.measure(text) for _, text in self.choices) + look.px(64)
         width = max(self.winfo_width(), needed)
-        height = look.px(8) + min(len(self.choices), LONGEST_LIST) * rows.height
-        x, y = self.winfo_rootx(), self.winfo_rooty() + self.winfo_height() + look.px(4)
+        first, last = screen.room_of(self)
+        gap, box = look.px(4), self.winfo_rooty()
+        below, above = last - (box + self.winfo_height() + gap), box - gap - first
+        wanted = 2 * gap + min(len(self.choices), LONGEST_LIST) * rows.height
+        up = below < wanted and above > below
+        height = min(wanted, max(above if up else below, 2 * gap + 3 * rows.height))
+        x, y = self.winfo_rootx(), box - gap - height if up else last - below
         popup.geometry(f"{width}x{height}+{x}+{y}")
         popup.update_idletasks()
         screen.round_corners(popup)

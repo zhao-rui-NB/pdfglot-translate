@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pdfglot.client import is_local
+from pdfglot.client import MOST_PARALLEL, PARALLEL, is_local
 from pdfglot.languages import TESTED
 from pdfglot.model import PdfglotError
 from pdfglot.translate import load_glossary
@@ -229,6 +229,7 @@ class TranslationPanel(Panel):
         self.inside = area.inside
         app, look, preferences = self.app, self.look, self.app.preferences
         inside, c, server = self.inside, look.colours, app.server
+        self.fields: list[Field] = []
 
         languages = list(LANGUAGE_NAMES.items())
         self._label("原文語言")
@@ -245,7 +246,7 @@ class TranslationPanel(Panel):
         self._add(Field(inside, look, app.tab.page_range, app.set_pages), 4)
         self._label("模型伺服器")
         self._add(Button(inside, look, "一步一步設定", app.show_guide), 4)
-        self._add(Field(inside, look, preferences.url, server.set_url), 8)
+        self._field(preferences.url, server.set_url, above=8)
         self._label("模型")
         names = [(name, name) for name in server.models]
         if server.models:
@@ -253,9 +254,21 @@ class TranslationPanel(Panel):
             current = preferences.model or ("" if len(names) == 1 else "請選擇")
             self._add(Choice(inside, look, choices, current, server.set_model), 4)
         else:
-            self._add(Field(inside, look, preferences.model, server.set_model), 4)
+            self._field(preferences.model, server.set_model)
+        self.ask = self._add(Button(inside, look, "重新整理模型清單", self._refresh_models), 8)
+        self.models_note = self._add(Paragraph(inside, look, "", c.quiet), 6)
+        self._label("同時翻幾段")
+        numbers = [("0", "自動"), *((str(n), str(n)) for n in range(1, MOST_PARALLEL + 1))]
+        self._add(Choice(inside, look, numbers, str(preferences.workers), self._set_workers), 4)
+        hint = (
+            "自動會照 LM Studio 載入模型時的並行設定。"
+            f"其他伺服器問不到，就用 {PARALLEL}。下次開始翻譯時生效。"
+        )
+        self._add(Paragraph(inside, look, hint, c.quiet), 6)
         self._label("API 金鑰（LM Studio 不用填）")
-        self._add(Field(inside, look, server.key, server.set_key, show="•"), 4)
+        self._field(server.key, server.set_key, show="•")
+        self.test = self._add(Button(inside, look, "測試連線", self._try_out), 8)
+        self.test_note = Paragraph(inside, look, "")
         if is_local(preferences.url):
             hint = "模型在這台電腦上，文件內容不會傳到網路上。"
         else:
@@ -269,19 +282,59 @@ class TranslationPanel(Panel):
     def _label(self, text: str) -> None:
         self._add(Paragraph(self.inside, self.look, text), 12)
 
+    def _field(self, text: str, command: Callable[[str], object], above: int = 4, **more) -> None:
+        self.fields.append(Field(self.inside, self.look, text, command, **more))
+        self._add(self.fields[-1], above)
+
+    def _set_workers(self, number: str) -> None:
+        self.app.set_preference("workers", int(number))
+
+    def _finish_fields(self) -> None:
+        """A click on a button does not leave the field."""
+        for field in list(self.fields):
+            field.finish()
+
+    def _refresh_models(self) -> None:
+        self._finish_fields()
+        self.app.server.refresh()
+
+    def _try_out(self) -> None:
+        self._finish_fields()
+        self.app.server.try_out()
+
     def refresh(self) -> None:
         self.again.enable(bool(self.app.tab.finished) and not self.app.tab.running)
+        server, c = self.app.server, self.look.colours
+        self.ask.enable(not (server.refreshing or server.connecting))
+        self.models_note["text"] = server.models_note()
+        self.models_note["foreground"] = c.warn if server.problem else c.quiet
+        self.test.enable(not server.trying)
+        if server.trying:
+            text = "正在試翻一句。第一次要先載入模型，可能需要一分鐘。"
+        elif server.answer_problem:
+            text = f"沒有成功：{server.answer_problem}"
+        else:
+            text = f"連線正常，試翻的結果：{server.answer}" if server.answer else ""
+        self.test_note["text"] = text
+        self.test_note["foreground"] = c.warn if server.answer_problem else c.text
+        if text:
+            px = self.look.px
+            self.test_note.pack(fill="x", padx=px(14), pady=(px(6), 0), after=self.test)
+        else:
+            self.test_note.pack_forget()
 
 
 class SettingsPanel(Panel):
     def build(self, px) -> None:
-        app, look, c = self.app, self.look, self.look.colours
+        area = ScrollArea(self, self.look, self.look.colours.side)
+        area.pack(fill="both", expand=True)
+        app, look, c, inside = self.app, self.look, self.look.colours, area.inside
         preferences = app.preferences
-        self._add(Paragraph(self, look, "外觀"), 10)
+        self._add(Paragraph(inside, look, "外觀"), 10)
         themes = [("system", "跟隨系統"), ("light", "淺色"), ("dark", "深色")]
-        self._add(Segments(self, look, themes, preferences.theme, app.set_theme), 4)
-        self._add(Paragraph(self, look, "介面大小"), 16)
-        row = self._add(tk.Frame(self, background=c.side), 4)
+        self._add(Segments(inside, look, themes, preferences.theme, app.set_theme), 4)
+        self._add(Paragraph(inside, look, "介面大小"), 16)
+        row = self._add(tk.Frame(inside, background=c.side), 4)
         row.columnconfigure(1, weight=1)
         for column, (text, step) in enumerate(
             (("−", -1), (f"{app.interface_zoom()}%", 0), ("+", 1))
@@ -290,17 +343,31 @@ class SettingsPanel(Panel):
             button.grid(row=0, column=column, sticky="ew", padx=px(4) if column == 1 else 0)
         key = screen.KEY_NAME
         hint = f"也可以按 {key} 和 +、−，按 {key} 和 0 回到 100%。頁面用 {key} 和滾輪放大。"
-        self._add(Paragraph(self, look, hint, c.quiet), 6)
-        self._add(Paragraph(self, look, "匯出格式"), 16)
+        self._add(Paragraph(inside, look, hint, c.quiet), 6)
+        self._add(Paragraph(inside, look, "匯出格式"), 16)
         formats = [("both", "左右對照"), ("translated", "只有譯文")]
         current = "both" if preferences.bilingual else "translated"
-        self._add(Segments(self, look, formats, current, app.set_format), 4)
-        self._add(Paragraph(self, look, "在頁面上標出每一段"), 16)
+        self._add(Segments(inside, look, formats, current, app.set_format), 4)
+        self._add(Paragraph(inside, look, "在頁面上標出每一段"), 16)
         marks = [("on", "顯示"), ("off", "不顯示")]
         current = "on" if preferences.marks else "off"
-        self._add(Segments(self, look, marks, current, app.set_marks), 4)
+        self._add(Segments(inside, look, marks, current, app.set_marks), 4)
         hint = "藍色是已翻譯，紫色是你改過的，橘色虛線是沒有翻成的，灰色虛線是保留原文的。"
-        self._add(Paragraph(self, look, hint, c.quiet), 8)
+        self._add(Paragraph(inside, look, hint, c.quiet), 8)
+        self._add(Paragraph(inside, look, "記錄和已儲存的譯文"), 16)
+        button = self._add(Button(inside, look, "清除最近開啟的記錄", app.clear_recent), 4)
+        button.enable(bool(preferences.recent))
+        kept = app.kept_work()
+        button = self._add(Button(inside, look, "清除已儲存的譯文", app.clear_work), 8)
+        button.enable(bool(kept))
+        size = sum(path.stat().st_size for path in kept) / 1e6
+        hint = "譯文和你的修改會自動存在這台電腦，下次打開同一份 PDF 就能接著用。"
+        if kept:
+            hint += f"可以清除 {len(kept)} 份，共 {size:.1f} MB，不包括打開中的文件。"
+        self._add(Paragraph(inside, look, hint, c.quiet), 6)
+        show = Button(inside, look, "打開存放的資料夾", lambda: screen.show(app.folder))
+        self._add(show, 8)
+        tk.Frame(inside, background=c.side, height=px(14)).pack()
 
 
 PANEL_CLASSES = {

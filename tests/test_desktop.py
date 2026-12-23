@@ -384,3 +384,42 @@ def test_the_window_is_tried_again(app, monkeypatch):
 
     monkeypatch.setattr(app_module, "TkinterDnD", SimpleNamespace(Tk=Root))
     assert app._make_root() is tried[2]
+
+
+def test_number_of_texts_at_the_same_time(app):
+    assert app.settings(app.tab).workers is None  # the server decides
+    app.toggle_panel("translation")
+    app.current_panel._set_workers("7")
+    assert app.settings(app.tab).workers == 7
+    assert app_module.Preferences.load(app.preferences_path).workers == 7
+
+
+def test_clearing_what_is_kept(app, make_pdf, monkeypatch):
+    open_and_translate(app, make_pdf(PAGE, prepare=add_fonts))
+    wait(app, lambda: app.tab.work.exists())
+    other = app.folder / f"{'0' * 20}.en.zh-TW.json"
+    stranger = app.folder / "notes.json"
+    for file in (other, other.with_suffix(".damaged.json"), stranger):
+        file.write_text("{}", encoding="utf-8")
+    app.toggle_panel("settings")
+
+    monkeypatch.setattr(app_module.messagebox, "askokcancel", lambda *_, **__: False)
+    app.clear_work()
+    app.clear_recent()
+    assert len(app.kept_work()) == 2 and app.preferences.recent  # the person said no
+
+    texts = []
+    monkeypatch.setattr(
+        app_module.messagebox, "askokcancel", lambda _, text, **__: texts.append(text) or True
+    )
+    app.clear_work()
+    wait(app, lambda: "已清除 2 份" in app.tab.message)
+    assert "不能復原" in texts[0] and "你自己改過" in texts[0]
+    assert app.tab.work.exists() and stranger.exists() and not other.exists()
+
+    app.clear_recent()
+    assert not app.preferences.recent and app.preferences.guided  # the guide stays closed
+    app.close(app.tab)
+    app.clear_work()
+    wait(app, lambda: "已清除 1 份" in app.tab.message)
+    assert not app.kept_work()

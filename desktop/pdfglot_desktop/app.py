@@ -14,7 +14,7 @@ from tkinter import filedialog, messagebox
 from pdfglot.client import is_local
 from pdfglot.model import PdfglotError
 from pdfglot.pipeline import parse_pages
-from pdfglot.session import Review, settings_for
+from pdfglot.session import Review, saved_work, settings_for
 from pdfglot.translate import Settings, load_glossary
 
 from . import screen
@@ -222,6 +222,7 @@ class App:
         return settings_for(
             *tab.languages, url=preferences.url,
             model=preferences.model or None, key=self.server.key or None, glossary=glossary,
+            workers=preferences.workers or None,
         )  # fmt: skip
 
     def _new_tab(self) -> Tab:
@@ -484,6 +485,8 @@ class App:
             self._build_panel()
         if self.guide:
             self.guide.refresh()
+        if self.panel == "translation" and self.current_panel:
+            self.current_panel.refresh()
         self._show_status()
 
     def set_preference(self, name: str, value: object) -> None:
@@ -574,6 +577,44 @@ class App:
         if self.viewer:
             self.viewer.marks = self.preferences.marks
             self.viewer.draw()
+
+    # ------------------------------------------------------------ what is kept
+
+    def clear_recent(self) -> None:
+        text = "要清除「最近開啟」的記錄嗎？\n\nPDF 檔案和已儲存的譯文都不會動到。"
+        if messagebox.askokcancel("PDFGlot", text):
+            self.preferences.forget_opened()
+            self._save_preferences()
+            self._build_panel()
+
+    def kept_work(self) -> list[Path]:
+        """Saved work that can be cleared: not that of the open documents."""
+        open_ones = {tab.work.stem for tab in self.tabs if tab.work}
+        return [path for path in saved_work(self.folder) if path.stem not in open_ones]
+
+    def clear_work(self) -> None:
+        if any(tab.path and not tab.work for tab in self.tabs) or any(
+            process.is_alive() for process in self.leaving.values()
+        ):
+            messagebox.showinfo("PDFGlot", "有文件正在開啟或關閉，請等一下再試。")
+            return
+        text = (
+            f"要刪除 {len(self.kept_work())} 份已儲存的譯文嗎？\n\n"
+            "你自己改過的段落也會一起刪除，而且不能復原。"
+            "下次打開這些文件，要從頭翻譯。\n\n原本的 PDF 和已經匯出的檔案不會動到。"
+        )
+        if any(tab.work for tab in self.tabs):
+            text += "\n現在打開的文件也會保留。"
+        if messagebox.askokcancel("PDFGlot", text, icon="warning", default="cancel"):
+            self.send("clear", {tab.work for tab in self.tabs if tab.work})
+
+    def on_cleared(self, tab: Tab, gone: int, stayed: int) -> None:
+        self.tab.message = f"已清除 {gone} 份譯文"
+        if stayed:
+            self.tab.message += f"，有 {stayed} 份正在使用，沒有刪除"
+        if self.panel == "settings":
+            self._build_panel()
+        self._show_status()
 
     # ------------------------------------------------------------ window
 

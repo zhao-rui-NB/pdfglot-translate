@@ -138,6 +138,7 @@ class Span:
     link: Link | None = None
     # Backgrounds drawn behind this text only
     boxes: list[Shape] = field(default_factory=list)
+    underline: Shape | None = None
 
 
 @dataclass
@@ -183,10 +184,11 @@ class Block:
     context: str = ""  # following text, given to the model with very short blocks
     spans: dict[str, Span] = field(default_factory=dict)
     base: Span | None = None
+    underlines: list[Shape] = field(default_factory=list)  # all of them, to be drawn again
     size: float = 0
     pitch: float = 0
     cell: Box | None = None  # the table cell the text belongs to
-    centred: bool = False  # in its cell
+    centred: bool = False  # in its cell, or in its column if it has no cell
     indent: float = 0  # of the first line
     # Where the translation may go: left, first baseline, right, bottom
     space: Box = (0, 0, 0, 0)

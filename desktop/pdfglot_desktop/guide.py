@@ -87,7 +87,7 @@ class Guide(tk.Frame):
             self.place_name, self.service, server.url, server.connecting, server.starting,
             server.problem, tuple(server.models), server.model, server.arrived is None,
             server.download_problem, server.trying, server.answer, server.answer_problem,
-            lmstudio.is_installed(),
+            server.refreshing, server.refreshed, lmstudio.is_installed(),
         )  # fmt: skip
         if shown != self.shown:
             self.shown, self.signs, self.fields, self.progress = shown, [], [], None
@@ -166,10 +166,12 @@ class Guide(tk.Frame):
             self._button(step, "再試一次" if server.starting else "啟動", server.start, True)
             hint = "如果一直沒有連上，請打開 LM Studio 的 Developer 頁面，啟動伺服器。"
             self._text(step, hint, c.quiet).pack(fill="x", pady=(self.look.px(8), 0))
+        if server.problem:
+            self._add_refresh(step, "重新檢查")
 
         self._build_model()
         if server.connected and server.model and server.arrived is None:
-            self._build_try("4. 試翻一句", "第一次要先載入模型，可能需要一分鐘。")
+            self._build_try("4. 測試連線", "第一次要先載入模型，可能需要一分鐘。")
 
     def _build_model(self) -> None:
         server, look, px = self.server, self.look, self.look.px
@@ -198,6 +200,7 @@ class Guide(tk.Frame):
             return
         if len(server.models) > 1:
             self._choose_model(step)
+        self._add_refresh(step, "重新整理模型清單")
         if RECOMMENDED.name not in server.models:
             text = f"下載 {RECOMMENDED.title}（{RECOMMENDED.size}）"
             self._button(step, text, server.download, not server.models)
@@ -210,6 +213,17 @@ class Guide(tk.Frame):
         Choice(step, self.look, names, current, self.server.set_model).pack(
             fill="x", pady=(self.look.px(8), 0)
         )
+
+    def _add_refresh(self, step: tk.Frame, text: str) -> None:
+        """A button that asks the server again, and what came of it."""
+        row = tk.Frame(step, background=str(step["background"]))
+        row.pack(fill="x")
+        button = self._button(row, text, self._refresh_models)
+        button.pack(side="left")
+        button.enable(not (self.server.refreshing or self.server.connecting))
+        note = self._text(row, self.server.models_note(), self.look.colours.quiet)
+        note["wraplength"] = self.look.px(WIDTH - 240)
+        note.pack(side="left", padx=self.look.px(10), pady=(self.look.px(8), 0))
 
     def _warn(self, step: tk.Frame, text: str) -> None:
         self._text(step, text, self.look.colours.warn).pack(fill="x", pady=(self.look.px(8), 0))
@@ -234,17 +248,15 @@ class Guide(tk.Frame):
         step = self._step("2. 填入 API 金鑰", text, bool(server.key))
         self._label(step, "金鑰")
         self._field(step, server.key, server.set_key, show="•")
-        if server.key and server.problem:
-            self._warn(step, server.problem)
 
-        text = "正在讀取模型清單" if server.connecting else ""
-        step = self._step("3. 選擇模型", text, bool(server.model))
+        step = self._step("3. 選擇模型", "", bool(server.model))
         if server.models:
             self._choose_model(step)
         elif not server.connecting:
             self._label(step, "模型名稱")
             self._field(step, self.app.preferences.model, server.set_model)
-        self._build_try("4. 試翻一句", "會把下面這句話傳過去，確認金鑰和模型都能用。")
+        self._add_refresh(step, "重新整理模型清單")
+        self._build_try("4. 測試連線", "會把下面這句話傳過去，確認金鑰和模型都能用。")
 
     def _set_service(self, url: str) -> None:
         self.service = url
@@ -267,11 +279,19 @@ class Guide(tk.Frame):
             self._text(step, server.answer, font=look.bold).pack(fill="x", pady=(px(2), 0))
         if server.answer_problem:
             self._warn(step, f"沒有成功：{server.answer_problem}")
-        text = "正在翻譯" if server.trying else "再試一次" if server.answer else "試翻"
+        text = "正在測試" if server.trying else "再測一次" if server.answer else "測試連線"
         button = self._button(step, text, self._try_out, not server.answer)
         button.enable(not server.trying)
 
-    def _try_out(self) -> None:
-        for field in list(self.fields):  # a click on a button does not leave the field
+    def _finish_fields(self) -> None:
+        """A click on a button does not leave the field."""
+        for field in list(self.fields):
             field.finish()
+
+    def _refresh_models(self) -> None:
+        self._finish_fields()
+        self.server.refresh()
+
+    def _try_out(self) -> None:
+        self._finish_fields()
         self.server.try_out()

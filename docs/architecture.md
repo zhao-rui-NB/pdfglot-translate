@@ -98,7 +98,8 @@ to another server, the key and the model are forgotten, so that no key reaches t
 **Desktop app.** Every open document has a second process for its PDF work, so the window
 never waits. If that process stops, the window starts a new one and opens the saved work
 again. Work is found by the content of the PDF, and each block by its text and place, so old
-work never lands on another block.
+work never lands on another block. Saved work is cleared only after a question, by the core, and
+never that of an open document.
 
 **Smooth pages.** Tk takes a picture only in one piece, which stops the window for a tenth of a
 second if it is large. Pages are therefore shown in tiles, and no drawing spends more than about
