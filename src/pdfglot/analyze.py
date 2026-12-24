@@ -12,7 +12,7 @@ from collections import Counter
 from itertools import groupby, pairwise, permutations
 from typing import Any
 
-from .columns import divide, find_strips
+from .columns import divide, find_running_text, find_strips, side_of
 from .contents import LEADERS, find_entries
 from .formulas import find_formulas
 from .geometry import centre_in, clusters, touches, union
@@ -23,6 +23,7 @@ from .lines import (
     all_bold,
     begins_sentence,
     content_start,
+    cut_at_bullets,
     drawn_bullets,
     end_with_next_word,
     find_underlines,
@@ -230,11 +231,11 @@ class _Page:
         self.vocabulary = vocabulary
         self.size = body_size(glyphs)
         upright = drawn_bullets([g for g in glyphs if g.upright])
+        self.strips = find_strips(upright)
         self.lines = [
-            line
-            for part in divide(upright, find_strips(upright))
-            for line in make_lines(part, borders)
+            line for part in divide(upright, self.strips) for line in make_lines(part, borders)
         ]
+        self.lines = cut_at_bullets(self.lines)
         self.lines.sort(key=lambda line: (line.baseline, line.box[0]))
         self.lines = join_stacks(self.lines, content.shapes)
         self.texts = self.lines  # also those that are taken out later
@@ -252,6 +253,14 @@ class _Page:
         self.chips: list[Shape] = []
         self.areas: list[Box] = []  # coloured boxes that contain whole lines
         self.entries = find_entries(self.lines)
+        runs = [
+            lines
+            for lines in find_running_text(self.lines)
+            if 2 * sum(self._has_value(x) for x in lines) < len(lines)
+        ]
+        self.prose = {line for lines in runs for line in lines}
+        # A label in a drawing can have a few lines as well
+        self.long_text = {line for lines in runs if len(lines) >= 5 for line in lines}
 
     def take(self, kind: str, keep: str, region: Box, lines: list[Line]) -> None:
         self.lines = [line for line in self.lines if line not in lines]
@@ -333,6 +342,9 @@ class _Page:
             if table.bbox[1] < plumber_page.bbox[1] or table.bbox[3] > plumber_page.bbox[3]:
                 continue  # the bars of a chart, which end at its frame
             if self._is_chart(plumber_page, table.bbox):
+                text = self.prose.intersection(self.inside(table.bbox))
+                if any(self._is_prose(line, table.bbox) for line in text):
+                    continue  # a frame around text and drawings
                 self._take_chart(table.bbox)
                 continue
             lines = self.inside(table.bbox)
@@ -340,9 +352,39 @@ class _Page:
             if max(sum(c is not None for c in row.cells) for row in table.rows) >= 2 and lines:
                 cells = exact_cells(plumber_page, table.bbox)
                 cells += open_rows(plumber_page, cells) if cells else []
+                cells += self._open_sides(union([tuple(table.bbox), *cells]))
                 region = union([tuple(table.bbox), *cells])
                 self.take("table", Keep.TABLE, region, self.inside(region))
                 self.find_descriptions(self.blocks[-1], cells)
+
+    def _open_sides(self, region: Box) -> list[Box]:
+        """Cells of the columns at the sides of a table that have no upright line at their end.
+
+        The lines at its top and bottom show how far it goes.
+        """
+        ends = [
+            [rule for rule in self.rules if abs(rule[1] - y) < 3 and touches(rule, region, 1)]
+            for y in (region[1], region[3])
+        ]
+        if not all(ends):
+            return []
+        # The lines of a drawing end in different places
+        lefts = [min(rule[0] for rule in rules) for rules in ends]
+        rights = [max(rule[2] for rule in rules) for rules in ends]
+        if max(abs(lefts[0] - lefts[1]), abs(rights[0] - rights[1])) > 3:
+            return []
+        left, right = max(lefts), min(rights)
+        cells = []
+        for x0, x1 in ((left, region[0]), (region[2], right)):
+            if x1 - x0 > self.size:
+                levels = {
+                    round(rule[1])
+                    for rule in self.rules
+                    if rule[0] < x0 + 3 and rule[2] > x1 - 3 and region[1] < rule[1] < region[3]
+                }
+                heights = [region[1], *sorted(levels), region[3]]
+                cells += [(x0, a, x1, b) for a, b in pairwise(heights) if b - a > 3]
+        return cells
 
     def _is_chart(self, plumber_page: Any, region: Box) -> bool:
         """A grid with curves or slanted lines on it is a chart, not a table."""
@@ -359,7 +401,7 @@ class _Page:
         near = max(3 * self.size, 0.15 * min(region[2] - region[0], region[3] - region[1]))
         lines = self.inside(region)
         for line in self.lines:
-            if line not in lines and touches(line.box, region, near):
+            if line not in lines and touches(line.box, region, near) and line not in self.long_text:
                 if is_symbol(line) or not re.search(
                     rf"\b[A-Za-z][a-z]{{4,}}\b|[{HAN}]{{4}}", line.text
                 ):
@@ -442,7 +484,9 @@ class _Page:
         """Whether it can be part of a table, and not a list, a picture or a chapter."""
         lines = self.inside(region)
         drawn = [x for x in self.content.shapes if centre_in(x.bbox, region)]
-        if not lines or any(not self._is_background(shape) for shape in drawn):
+        if not lines or self.prose.intersection(lines):
+            return False
+        if any(not self._is_background(shape) for shape in drawn):
             return False
         for line in lines:
             parts = [part.text.strip() for part in _parts(line)]
@@ -505,11 +549,16 @@ class _Page:
 
     def find_aligned_columns(self) -> None:
         """Rows with three or more separate parts are probably a table without lines."""
-        rows = [list(r) for _, r in groupby(self.lines, key=lambda line: round(line.baseline))]
+        lines = [line for line in self.lines if line not in self.prose]
+        rows = [list(r) for _, r in groupby(lines, key=lambda line: round(line.baseline))]
         rows = [row[1:] if self._in_paragraph(row[0]) else row for row in rows]
         wide = [line for row in rows if len(row) >= 3 for line in row]
         if sum(len(row) >= 3 for row in rows) >= 2:
-            self.take("table", Keep.COLUMNS, union(x.box for x in wide), wide)
+            region = union(x.box for x in wide)
+            for row in rows:  # names of columns can stand so close that they are one line
+                if sum(len(_parts(line)) for line in row) >= 3 and row[0] not in wide:
+                    wide += [line for line in row if centre_in(line.box, region)]
+            self.take("table", Keep.COLUMNS, region, wide)
 
     def _in_paragraph(self, line: Line) -> bool:
         """Whether a long line stands right above or below another one, as beside a formula."""
@@ -532,6 +581,7 @@ class _Page:
             if not self.inside(box)
             or not self._is_watermark(box)
             and not any(self._is_prose(line, box) for line in self.inside(box))
+            and not self._has_running_text(box)
         ]
         shapes = [
             s
@@ -543,14 +593,22 @@ class _Page:
         for group in clusters(shapes, 1.5 * self.size):
             box = union(s.bbox for s in group)
             if len(group) >= 6 and min(box[2] - box[0], box[3] - box[1]) > 4 * self.size:
-                if not any(self._is_prose(line, box) for line in self.inside(box)):
+                prose = any(self._is_prose(line, box) for line in self.inside(box))
+                if not prose and not self._has_running_text(box):
                     regions.append(box)
                 elif len(group) >= 30:  # a drawing with an explanation in the same frame
                     labels = self._labels(box)
                     if labels:
                         self.take("figure", Keep.FIGURE, union(x.box for x in labels), labels)
         for box in regions:
-            self.take("figure", Keep.FIGURE, box, self.inside(box))
+            labels = [line for line in self.inside(box) if line not in self.long_text]
+            self.take("figure", Keep.FIGURE, box, labels)
+
+    def _has_running_text(self, box: Box) -> bool:
+        """Whether much of the text in a frame is running text, and not the labels of a picture."""
+        lines = self.inside(box)
+        number = len(self.prose.intersection(lines))
+        return number >= 5 and 5 * number > len(lines)
 
     def _is_watermark(self, box: Box) -> bool:
         """The size of a curved shape is not known exactly, so allow for a small difference."""
@@ -681,7 +739,7 @@ class _Page:
                 running = last.box[2] - last.box[0] > max(LONG * last.size, 2 / 3 * usual)
                 ratio = ratios[line.size] if running else normal
                 if self._continues(group, line, ratio, lines):
-                    limits = edges or self._edges(last, lines)
+                    limits = edges or self._limits(group, line, lines)
                     if is_new_line(last, line, *limits, is_unfinished(last, line, lines)):
                         continue  # the author started a new line here
                     group.append(line)
@@ -689,6 +747,67 @@ class _Page:
             else:
                 groups.append([line])
         return [self._text_block(group, ratios[group[0].size]) for group in groups]
+
+    def _side(self, line: Line) -> tuple[int, ...]:
+        return side_of(line.box, line.baseline, self.strips)
+
+    def _in_one_column(self, line: Line, other: Line) -> bool:
+        """Whether no strip lies between two lines, and none ends where one of them is wider."""
+        for strip, a, b in zip(self.strips, self._side(line), self._side(other), strict=True):
+            if a != b and (a and b or any(x.box[0] < strip[0] < x.box[2] for x in (line, other))):
+                return False
+        return True
+
+    def _limits(self, group: list[Line], line: Line, lines: list[Line]) -> tuple[float, float]:
+        """The end of the longest line near a line, and where its column ends.
+
+        If all lines are short, as in a list without markers, only the column shows how much
+        room there was behind them.
+        """
+        last = group[-1]
+        longest, limit = self._edges(last, lines)
+        middles = [x.box[0] + x.box[2] for x in (last, line)]
+        # Two short words of the same length can be centred as well
+        same = abs(line.box[0] - last.box[0]) < 1 and len(last.text.split()) > 2
+        centred = abs(middles[0] - middles[1]) < 0.6 * line.size and not same
+        cut = not re.search(r"[.:;!?]$", last.text) and (
+            len(last.text.split()) >= 8 or self._ends_sentence(line, lines)
+        )
+        if (
+            len(group) == 1
+            and self.prose.isdisjoint((last, line))
+            and not (centred or cut or all_bold(last) or runs_on(last, line))
+            and not CAPTION.match(last.text)
+            and last.size < 1.15 * self.size
+        ):
+            longest = max(longest, self._end_of_column(last, line))
+        return longest, limit
+
+    def _ends_sentence(self, line: Line, lines: list[Line]) -> bool:
+        """Whether a line looks like the rest of a sentence, which ends there or further below."""
+        if len(line.text.split()) >= 6 and line.text[0].isupper():
+            return False  # a sentence of its own
+        below = [x for x in lines if abs(x.box[0] - line.box[0]) < 1 and x.size == line.size]
+        for a, b in pairwise([line, *below[below.index(line) + 1 :], None]):
+            if end := re.search(r"[.:;!?]$", a.text):
+                return end[0] == "." and len(a.text.split()) > 1
+            if b is None or b.baseline - a.baseline > 1.7 * a.size:
+                break
+        return False
+
+    def _end_of_column(self, last: Line, line: Line) -> float:
+        """Where running text would end that starts at the place of a line."""
+        ends = sorted(x.box[2] for x in self.prose if x.box[0] - 1 <= last.box[0] < x.box[2])
+        if not ends:
+            return last.box[2]
+        end = ends[3 * len(ends) // 4]  # some lines are short
+        boxes = [x.box for x in self.texts]
+        boxes += [*(shape.bbox for shape in self.content.shapes), *self.content.images]
+        for box in boxes:
+            if box[0] > last.box[2] and box[1] < line.box[3] and box[3] > last.box[1]:
+                end = min(end, box[0] - line.size)
+        area = self.area_of(last)
+        return min(end, self.areas[area][2]) if area is not None else end
 
     def _edges(self, line: Line, lines: list[Line]) -> tuple[float, float]:
         """Look only at the lines right above and below. Others may belong to wider text."""
@@ -698,6 +817,7 @@ class _Page:
             if abs(x.box[0] - line.box[0]) < 0.8 * line.size
             and abs(x.size - line.size) < 0.6
             and self.area_of(x) == self.area_of(line)
+            and self._in_one_column(x, line)
         ]
         middle = same.index(line)
         end = line.box[2]
@@ -775,6 +895,16 @@ class _Page:
             and 0 < sign * (x.box[near] - line.box[far]) < LONG * line.size
         ]
         return min(found, key=lambda x: sign * x.box[near], default=None)
+
+    def _has_value(self, line: Line) -> bool:
+        """Whether it is the name of a row in a table, with a value or a dash behind it."""
+        return any(
+            abs(x.baseline - line.baseline) < 0.3 * line.size
+            and x.box[0] > line.box[2]
+            and self._side(x) == self._side(line)
+            and re.fullmatch(rf"[-–—\s]+|{VALUE.pattern}", x.text.strip())
+            for x in self.texts
+        )
 
     def _have_values(self, last: Line, line: Line) -> bool:
         """Whether two short lines are rows of their own, with a value or a code beside each."""
@@ -1069,6 +1199,12 @@ class _Page:
             # Other text needs a clear gap, or two columns read like one
             ends = [b[0] - (4 if b in lookup else max(4, block.size)) for b in beside]
             right = max(block.box[2], min([right, *ends]))
+            # Text that flows around a picture stays beside it from the first line to the last.
+            # Beside the last line there can be a formula, which says nothing about the others.
+            for box in inner:
+                rows = [x.box for x in block.lines[:-1] if x.box[1] < box[3] and x.box[3] > box[1]]
+                if rows and max(x[2] for x in rows) <= box[0] < block.box[2]:
+                    right = min(right, box[0] - 4)
             limits = [b[3] for b in around]
             limits += [b[1] for b in inner if b[1] >= bottom - 1 and b[0] < right and b[2] > left]
             floor = min([(1 - MARGIN) * content.height, *limits]) - 0.3 * block.size

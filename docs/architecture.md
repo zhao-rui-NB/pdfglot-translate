@@ -9,7 +9,7 @@ and draws new text on top. Everything else keeps its original instructions.
 | `geometry.py` | Boxes on the page and the matrices of the PDF format |
 | `reader.py` | Text, position, font and colour of every glyph, and the instruction that draws it |
 | `tex.py` | Signs in the fonts of TeX, which often have no names in the PDF |
-| `columns.py` | Divides a page into columns by its white space, before lines are read |
+| `columns.py` | Divides a page into columns by its white space, before lines are read; finds running text, by which tables, drawings and the ends of lines are judged |
 | `lines.py` | Puts glyphs together to lines; tells how a line starts and ends |
 | `analyze.py` | Paragraphs, headings and lists; finds sentences in table cells; marks code and figure text |
 | `contents.py` | Finds the titles, dots and page numbers in a table of contents |

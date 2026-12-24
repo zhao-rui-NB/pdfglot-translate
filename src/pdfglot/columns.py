@@ -1,4 +1,4 @@
-"""Divide a page into columns by its white space, before any line is read.
+"""Divide a page into columns by its white space, and find the running text in them.
 
 Two columns can stand so close together that a row of both looks like one line. The empty strip
 between them shows what the row alone does not: it goes down through many rows, and the text on
@@ -12,19 +12,22 @@ import statistics
 from bisect import bisect_right
 from collections import defaultdict
 from itertools import pairwise
+from math import isfinite
 from typing import NamedTuple
 
 from .geometry import union
-from .lines import BULLETS, readable
-from .model import Box, Glyph
+from .lines import BULLETS, end_with_next_word, readable, runs_on
+from .model import Box, Glyph, Line
 
 STRIP = 0.5  # smallest width of an empty strip, in letter sizes
 WIDE = 8  # letter sizes; narrower text can be a list marker, a label or a number
 ALIGNED = 4  # rows that must start or end at the strip
+CLEAR = 0.8  # smallest gap in a row above or below the columns, in letter sizes
 LABEL = re.compile(  # stands before the text of its own column
     rf"[{BULLETS}>]|\(?\w{{1,3}}[.)]|\[\w+\]|[A-Z]?\d+(?:\.\d+)*|(?:Note|Figure|Table)[ \w]*[.:]",
     re.I,
 )
+EQUATION = re.compile(r"\(\d+(?:\.\d+)*\w?\)")  # its number stands at the end of the column
 
 
 class _Piece(NamedTuple):
@@ -48,8 +51,27 @@ def find_strips(glyphs: list[Glyph]) -> list[Box]:
             )
             for part in _open_parts(pieces, start, end):
                 if strip := _between_columns(pieces, part, side):
-                    found.append(strip)
-    return found
+                    found.append(_extend(pieces, strip))
+    # Next to a longer strip there is no room for a column, only for the ends of some words
+    size = statistics.median(piece.size for piece in pieces) if pieces else 0
+    kept: list[Box] = []
+    for strip in sorted(found, key=lambda s: s[1] - s[3]):
+        for number, s in enumerate(kept):
+            if s[1] < strip[3] and s[3] > strip[1] and abs(s[0] - strip[0]) < WIDE * size:
+                if abs(s[0] - strip[0]) < size:  # the same one, found from its other side
+                    kept[number] = s[0], min(s[1], strip[1]), s[2], max(s[3], strip[3])
+                break
+        else:
+            kept.append(strip)
+    return kept
+
+
+def side_of(box: Box, baseline: float, strips: list[Box]) -> tuple[int, ...]:
+    """On which side of every strip something stands, 0 if it is above or below the strip."""
+    x = (box[0] + box[2]) / 2
+    return tuple(
+        0 if not s[1] < baseline < s[3] else 1 if x < (s[0] + s[2]) / 2 else 2 for s in strips
+    )
 
 
 def divide(glyphs: list[Glyph], strips: list[Box]) -> list[list[Glyph]]:
@@ -58,10 +80,47 @@ def divide(glyphs: list[Glyph], strips: list[Box]) -> list[list[Glyph]]:
         return [glyphs]
     parts: dict[tuple[int, ...], list[Glyph]] = defaultdict(list)
     for glyph in glyphs:
-        x, y = (glyph.bbox[0] + glyph.bbox[2]) / 2, glyph.origin[1]
-        sides = (0 if not s[1] < y < s[3] else 1 if x < (s[0] + s[2]) / 2 else 2 for s in strips)
-        parts[tuple(sides)].append(glyph)
+        parts[side_of(glyph.bbox, glyph.origin[1], strips)].append(glyph)
     return list(parts.values())
+
+
+def find_running_text(lines: list[Line]) -> list[list[Line]]:
+    """Groups of lines in which sentences go on from one line to the next.
+
+    Rows of a table or a list stand below each other as well, but each of them ends by itself.
+    """
+    runs: list[list[Line]] = []
+    for line in lines:
+        for run in reversed(runs):
+            last, size = run[-1], line.size
+            level = min(abs(line.box[0] - x.box[0]) for x in (last, run[0])) < 3 * size
+            near = 0.9 * size < line.baseline - last.baseline < 1.7 * size
+            if level and near and abs(last.size - size) < 0.6:
+                run.append(line)
+                break
+        else:
+            runs.append([line])
+    return [part for run in runs for part in _find_sentences(run)]
+
+
+def _find_sentences(run: list[Line]) -> list[list[Line]]:
+    """The parts of a column in which every line is full or clearly goes on in the next one."""
+    end = max(line.box[2] for line in run)
+    parts = [[run[0]]]
+    for last, line in pairwise(run):
+        full = not re.search(r"[.:;]$", last.text) and end_with_next_word(last, line) > end
+        if not full and not runs_on(last, line):
+            parts.append([])
+        parts[-1].append(line)
+    parts = [part for part in parts if len(part) > 1 and _is_text(part)]
+    return parts if any(len(part) > 2 for part in parts) else []
+
+
+def _is_text(lines: list[Line]) -> bool:
+    width = statistics.median((line.box[2] - line.box[0]) / line.size for line in lines)
+    words = statistics.median(len(line.text.split()) for line in lines)
+    going = sum(runs_on(*two) for two in pairwise(lines))
+    return width >= WIDE and words >= 4 and going >= (len(lines) - 1) / 2
 
 
 def _find_pieces(glyphs: list[Glyph]) -> list[_Piece]:
@@ -149,9 +208,68 @@ def _between_columns(pieces: list[_Piece], part: Box, side: int) -> Box | None:
         return None
     text = [piece for row in rows[0].values() for piece in row if first < piece.row < end + size]
     labels = [x for x in text if x0 - x.box[2] < 3 * size and LABEL.fullmatch(x.text)]
-    if any(not _is_raised(label, text) for label in labels):
+    ends = [row[0].box[2] for y, row in rows[0].items() if y in before]  # sorted by _length
+    if any(not _is_raised(x, text) and not _is_equation(x, ends) for x in labels):
         return None
     return x0, first, x1, end + 0.35 * size  # with the low letters of the last row
+
+
+def _extend(pieces: list[_Piece], strip: Box) -> Box:
+    """Let a strip go on up and down until text runs across the middle of the gap.
+
+    Above and below there may be too few rows to find it, such as a caption in each column.
+    """
+    x0, top, x1, bottom = strip
+    beside = [piece.box for piece in pieces if top <= piece.row <= bottom]
+    left = max((box[2] for box in beside if box[2] <= x0 + 1), default=x0)
+    right = min((box[0] for box in beside if box[0] >= x1 - 1), default=x1)
+    middle, half = (left + right) / 2, (x1 - x0) / 2
+    rows: dict[int, list[_Piece]] = defaultdict(list)
+    for piece in pieces:
+        rows[piece.row].append(piece)
+    first, last = float("-inf"), float("inf")
+    beside_text = [top, bottom]  # heights where there is text on both sides
+    for row, texts in rows.items():
+        size = max(x.size for x in texts)
+        start = max((x.box[2] for x in texts if x.box[0] < middle), default=float("-inf"))
+        end = min((x.box[0] for x in texts if x.box[0] >= middle), default=float("inf"))
+        near = [x for x in texts if x.box[2] == start and end - start < 3 * size]
+        upper, lower = min(x.box[1] for x in texts), max(x.box[3] for x in texts) + 0.35 * size
+        if (
+            start > middle - half
+            or end < middle + half
+            or end - start < CLEAR * size
+            or any(LABEL.fullmatch(x.text) for x in near)
+            or _is_row_of_table(texts, middle)
+        ):
+            if row < top:
+                first = max(first, lower)
+            elif row > bottom:
+                last = min(last, upper)
+        elif isfinite(start) and isfinite(end):
+            beside_text += [upper, lower]
+    beside_text = [y for y in beside_text if first <= y <= last] or [top, bottom]
+    return (
+        middle - half,
+        min(top, *beside_text),
+        middle + half,
+        max(bottom, *beside_text),
+    )
+
+
+def _is_row_of_table(texts: list[_Piece], middle: float) -> bool:
+    """Whether there is another wide gap than the one between the columns."""
+    ordered = sorted(texts, key=lambda piece: piece.box[0])
+    return any(
+        b.box[0] - a.box[2] > 1.8 * a.size and not a.box[2] <= middle <= b.box[0]
+        for a, b in pairwise(ordered)
+    )
+
+
+def _is_equation(piece: _Piece, ends: list[float]) -> bool:
+    """Whether it is the number of an equation, which ends with the lines of its column."""
+    level = sum(abs(piece.box[2] - end) < 1 for end in ends)
+    return level >= 2 and bool(EQUATION.fullmatch(piece.text))
 
 
 def _is_raised(piece: _Piece, pieces: list[_Piece]) -> bool:

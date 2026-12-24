@@ -14,7 +14,8 @@
 ```mermaid
 flowchart TD
     read["讀進一頁<br/>每個字的位置、字型和顏色<br/>reader.py"] --> regions["依整頁的空白分出左右欄<br/>再在每一欄裡把字組成行<br/>columns.py、lines.py"]
-    regions --> safe{{"這一頁能安全修改嗎？"}}
+    regions --> prose["先認出內文：連續幾行句子<br/>表格、圖片和換行都以它為準<br/>columns.py"]
+    prose --> safe{{"這一頁能安全修改嗎？"}}
     safe -- 不能 --> page["整頁保持原樣<br/>原因列在報告"]
     safe -- 能 --> want{{"這段文字該翻譯嗎？<br/>analyze.py"}}
     want -- 不該翻 --> keep["照規則保留英文<br/>model.py 的 Keep"]
@@ -55,7 +56,7 @@ flowchart TD
     fraction -- 是 --> k6["整塊保留原樣"]
     fraction -- 否 --> columns{{"像沒有框線，<br/>或只有橫線的表格？"}}
     columns -- 是 --> k3["保留英文<br/>無法確定欄位"]
-    columns -- 否 --> join["剩下的字接成一段一段<br/>中間隔著表格線，或旁邊各有<br/>一個數值的字不接在一起<br/>句子裡的分數、根號、求和算一個字<br/>以下每一段分開判斷"]
+    columns -- 否 --> join["剩下的字接成一段一段<br/>中間隔著表格線，或旁邊各有<br/>一個數值的字不接在一起<br/>上一行後面還有空位，也不接<br/>句子裡的分數、根號、求和算一個字<br/>以下每一段分開判斷"]
     join --> content{{"只有公式、代號、<br/>商標或指令的寫法？"}}
     content -- 是 --> k4["保留英文"]
     content -- 否 --> language{{"不是英文，<br/>或太多字認不出來？"}}
@@ -77,11 +78,11 @@ flowchart TD
 | 旋轉的文字 | 例如直著放的側邊文字 | `analyze.py` 的 `analyze` |
 | 頁首或頁尾 | 在最上或最下 9%，有頁碼或前後頁重複 | `analyze.py` 的 `find_margins` |
 | 程式碼或終端輸出 | 等寬字，也就是每個字母一樣寬；或「Algorithm 1」標題下方，兩條橫線之間的演算法 | `reader.py` 的 `has_one_width`，`analyze.py` 的 `find_backgrounds`、`find_ruled`、`find_code_lines` |
-| 表格 | 框線圍出至少兩格 | `analyze.py` 的 `find_tables` |
-| 圖片或圖中文字 | 在圖片範圍內，或在 6 個以上靠近的圖形裡。圖形被裁掉的部分不算 | `analyze.py` 的 `find_figures` |
+| 表格 | 框線圍出至少兩格。上下的橫線伸得比格子遠時，左右沒有直線的欄位也算 | `analyze.py` 的 `find_tables` |
+| 圖片或圖中文字 | 在圖片範圍內，或在 6 個以上靠近的圖形裡。圖形被裁掉的部分不算，範圍裡的內文（連續幾行句子）也不算 | `analyze.py` 的 `find_figures` |
 | 目錄裡不用翻譯的部分 | 標題和頁碼中間有 5 個以上連續的點，或至少 5 行標題的右邊有對齊、由小到大的頁碼。只留點線和頁碼，標題會翻 | `contents.py` 的 `find_entries` |
 | 公式 | 分數：一條短橫線（或等號後面的一排減號）的上下各有一段置中的字，而且整塊裡有 =、×、< 等符號或下標。左右兩邊同高的部分算同一個公式。夾在句子裡的不算，那種會跟著句子搬動 | `formulas.py` 的 `find_formulas` |
-| 可能是表格，無法確定欄位 | 至少兩列，每列有三段以上分開的文字，段落旁邊的公式不算；或三條以上切齊的橫線之間都是短文字，這種會比圖片先判斷，其中的說明欄會一格一格翻譯 | `analyze.py` 的 `find_aligned_columns`、`find_ruled` |
+| 可能是表格，無法確定欄位 | 至少兩列，每列有三段以上分開的文字，內文和段落旁邊的公式不算；或三條以上切齊的橫線之間都是短文字，這種會比圖片先判斷，其中的說明欄會一格一格翻譯 | `analyze.py` 的 `find_aligned_columns`、`find_ruled` |
 | 公式 | 只有一行時：數學字型，或有 =、≤ 等符號而沒有普通單字，或有 ∑、∫ 而普通單字不到 3 個。緊貼著運算符號的名稱，以及 where、for、if、and 不算普通單字 | `markup.py` 的 `is_formula` |
 | 只有編號或符號 | 例如單獨一個「1.」或「•」 | `analyze.py` 的 `_text_block` |
 | 只有編號、代號或符號 | 例如 RW、GPIO25、PA2/TX/SCK、rxd，或單獨一個全大寫的字，例如 PULL。同一頁的標題都用大寫，或那個字有 -TION、-ABLE 這類英文字尾時不算。目錄或大標題裡小寫開頭的一個字，例如 mstatus，也是代號 | `markup.py` 的 `has_words`、`lone_names`，`analyze.py` 的 `find_names` |
@@ -187,4 +188,4 @@ flowchart TD
 
 `tests/test_flow.py` 會發現判斷規則的程式有變動。這時請看完上面的圖和表，把過時的地方改掉，再把下面這一行換成測試顯示的新值。
 
-<!-- rules: a1a7f55d8064199f -->
+<!-- rules: 62f785365333a231 -->

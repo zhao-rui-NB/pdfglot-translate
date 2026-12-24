@@ -122,7 +122,7 @@ class PageContent:
     view: Matrix
 
 
-@dataclass
+@dataclass(eq=False)
 class Line:
     glyphs: list[Glyph]
     box: Box

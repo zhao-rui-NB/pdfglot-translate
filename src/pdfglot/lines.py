@@ -20,6 +20,7 @@ from .tex import SYMBOLS as TEX_SYMBOLS
 PRIVATE = r"\uf000-\uf0ff"  # signs of fonts such as Wingdings, which have no meaning as text
 NO_MEANING = "\uf0ff"
 BULLETS = rf"\-•◦▪‣●⚫⬤○■–—∙·①-⑳❶-❿◆◇★✧{PRIVATE}"
+BULLET_SIGNS = re.compile(rf"[{BULLETS}]")
 MARKER = re.compile(
     rf"(\(?(?:\d{{1,2}}|[a-zA-Z]|[ivx]{{1,4}})[.)]|\[(?:\d{{1,2}}|[a-zA-Z])\]|\(cid:\d+\)|[{BULLETS}])(?=\s|$)|\*{{1,3}}(?=[^\s*])"
     r"|>(?=\s+[A-Za-z])"  # and not a value such as "> 3 V"
@@ -481,6 +482,27 @@ def drawn_bullets(glyphs: list[Glyph]) -> list[Glyph]:
                 box = glyph.bbox[0], y - 0.15 * size, glyph.bbox[2], y
                 glyph = replace(glyph, text="•", bbox=box)
         result.append(glyph)
+    return result
+
+
+def cut_at_bullets(lines: list[Line]) -> list[Line]:
+    """Split a line that runs up to a list marker of the next column, below or above others."""
+    starts = Counter((ink_of(x)[0].text, round(x.box[0])) for x in lines)
+    result = []
+    for line in lines:
+        words = [n for n, g in enumerate(line.glyphs) if g.text.isalnum()]
+        cut = [
+            number
+            for number, g in enumerate(line.glyphs)
+            if BULLET_SIGNS.fullmatch(g.text)
+            and g.text not in "-–—"
+            and starts[g.text, round(g.bbox[0])] >= 3
+            and words
+            and number > words[0]
+        ]
+        parts = [line.glyphs[a:b] for a, b in pairwise([0, *cut, len(line.glyphs)])]
+        parts = [part for part in parts if any(g.text.strip() for g in part)]
+        result += [make_line(part) for part in parts] if len(parts) > 1 else [line]
     return result
 
 
