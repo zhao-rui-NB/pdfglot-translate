@@ -158,10 +158,13 @@ def make_line(glyphs: list[Glyph]) -> Line:
     )
 
 
-def make_lines(glyphs: list[Glyph], borders: Sequence[Box] = ()) -> list[Line]:
+def make_lines(
+    glyphs: list[Glyph], borders: Sequence[Box] = (), bars: Sequence[Box] = ()
+) -> list[Line]:
     """Group glyphs by baseline and split at wide gaps such as columns.
 
     ``borders`` are upright lines on the page and small drawings. No text goes on behind one.
+    ``bars`` are thin level lines, of which some belong to a fraction.
     """
     rows: list[tuple[float, float, list[Glyph]]] = []
     for glyph in sorted(glyphs, key=lambda g: (g.origin[1], g.bbox[0])):
@@ -187,7 +190,7 @@ def make_lines(glyphs: list[Glyph], borders: Sequence[Box] = ()) -> list[Line]:
         else:
             rows.append((glyph.origin[1], glyph.size, [glyph]))
     add_hanging(rows)
-    add_superscripts(rows)
+    add_superscripts(rows, bars)
     add_subscripts(rows)
 
     pieces = [part for _, _, row in rows for part in cut_at_borders(row, borders)]
@@ -261,7 +264,9 @@ def add_hanging(rows: list[tuple[float, float, list[Glyph]]]) -> None:
     rows[:] = [entry for entry in rows if entry[2]]
 
 
-def add_superscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
+def add_superscripts(
+    rows: list[tuple[float, float, list[Glyph]]], bars: Sequence[Box] = ()
+) -> None:
     """Superscripts stand higher than their line, so they were sorted into rows of their own."""
     largest = [max((g.size for g in row if g.text.strip()), default=0) for _, _, row in rows]
     for number, (y, _, row) in enumerate(rows):
@@ -282,7 +287,10 @@ def add_superscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
                 text = "".join(g.text for g in group)
                 # A number with nothing behind it can belong to the next column
                 inside = any(0 <= box[0] - end < 0.6 * size for box in level)
-                gap = 0.6 if NOTES.fullmatch(text) and (inside or not text.isdigit()) else 0.3
+                wide = NOTES.fullmatch(text) and (inside or not text.isdigit())
+                if wide and any(_is_upper_half(group, bar, level, size) for bar in bars):
+                    wide = False
+                gap = 0.6 if wide else 0.3
                 note = MARKER.fullmatch(text) and ink  # as (1) before the text of a footnote
                 if (
                     (len(group) <= SUPERSCRIPT or NOTES.fullmatch(text))
@@ -296,6 +304,13 @@ def add_superscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
                         row.remove(glyph)
                         line.append(replace(glyph, rise=base - glyph.origin[1]))
                     ink += [glyph.bbox for glyph in group]  # the next one may stand behind it
+
+
+def _is_upper_half(group: list[Glyph], bar: Box, level: list[Box], size: float) -> bool:
+    """Whether a small number stands on the bar of a fraction, beside the rest of its line."""
+    start, end = group[0].bbox[0], group[-1].bbox[2]
+    on_it = bar[0] - 1 < start and end < bar[2] + 1 and 0 < bar[1] - group[0].origin[1] < 0.6 * size
+    return on_it and not any(bar[0] < (box[0] + box[2]) / 2 < bar[2] for box in level)
 
 
 def add_subscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:

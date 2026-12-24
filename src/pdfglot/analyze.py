@@ -342,8 +342,12 @@ class _Page:
         self.size = body_size(glyphs)
         upright = drawn_bullets([g for g in glyphs if g.upright])
         self.strips = find_strips(upright)
+        shapes = [x for shape in content.shapes for x in (shape, *_strokes(shape, self.size))]
+        bars = [shape.bbox for shape in shapes if _is_bar(shape.bbox)]
         self.lines = [
-            line for part in divide(upright, self.strips) for line in make_lines(part, borders)
+            line
+            for part in divide(upright, self.strips)
+            for line in make_lines(part, borders, bars)
         ]
         self.lines = cut_at_bullets(self.lines)
         self.lines.sort(key=lambda line: (line.baseline, line.box[0]))
@@ -687,6 +691,7 @@ class _Page:
     def find_fractions(self) -> None:
         known = {*self.underlines, *shapes_in(self.lines)}
         bars = [shape for shape in self.content.shapes if shape not in known]
+        bars += [x for shape in bars for x in _strokes(shape, self.size)]
         for box, lines in find_formulas(self.lines, bars):
             self.take("formula", Keep.FORMULA, box, lines)
 

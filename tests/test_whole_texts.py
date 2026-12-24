@@ -126,6 +126,15 @@ def test_the_lower_half_of_a_fraction_is_kept_with_the_text_below(blocks, above,
     assert translated(blocks(page)) in ([], ["in a tank"])
 
 
+@pytest.mark.parametrize("rest", ["S\n", "140 117 m 145 117 l S\n"])
+def test_a_small_number_on_a_fraction_bar_is_no_note(blocks, rest):
+    """It stands close to the line of the formula, and the text below is not a part of it."""
+    page = show("f(x) =", 98 - width("f(x) ="), 116) + show("\327 K", 115, 116)
+    page += small("12", 103.2, 122) + "100 120 m 113 120 l " + rest
+    page += show("d", 102, 111) + small("2", 107.3, 114.5) + show("where d is it", 102, 100)
+    assert translated(blocks(page)) in ([], ["where d is it"])
+
+
 def test_a_line_under_a_title_is_no_fraction(blocks):
     first, title = "Open the valve by hand and wait for it", "Start"
     page = show(title + " the pump only with water in it and", 20, 100)

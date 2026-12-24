@@ -193,4 +193,4 @@ flowchart TD
 
 `tests/test_flow.py` 會發現判斷規則的程式有變動。這時請看完上面的圖和表，把過時的地方改掉，再把下面這一行換成測試顯示的新值。
 
-<!-- rules: bf6cdf39d8c2738e -->
+<!-- rules: 2d7e3a71d47510ee -->
