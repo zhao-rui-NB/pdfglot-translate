@@ -221,14 +221,17 @@ def visible_glyphs(plumber_page: Any, page: pikepdf.Page, content: PageContent) 
     it again on top would reveal it, so test on a copy what disappears without the text.
     """
     editable = [glyph for glyph in content.glyphs if glyph.editable]
-    images = [_without(page, gone) for gone in ([], editable)]
-    change = ImageChops.difference(*images)
+    bare = _without(page, editable)
     corner = plumber_page.cropbox[:2]
+    change = ImageChops.difference(_without(page, []), bare)
     drawn = {glyph for glyph in editable if is_drawn(change, glyph, SCALE, corner)}
-    if below := covered_glyphs(drawn, content.shapes):
-        # The text above has changed the picture too, so remove only what may be hidden
-        change = ImageChops.difference(images[0], _without(page, list(below)))
-        drawn -= {glyph for glyph in below if not is_drawn(change, _middle(glyph), SCALE, corner)}
+    covered = covered_glyphs(drawn, content.shapes)
+    for group in doubtful_glyphs(drawn, covered):
+        # Other text has changed the picture at the same place, so draw these alone
+        others = [glyph for glyph in editable if glyph not in group]
+        change = ImageChops.difference(_without(page, others), bare)
+        parts = {x: _middle(x) if x in covered else _down_to_baseline(x) for x in group}
+        drawn -= {x for x, part in parts.items() if not is_drawn(change, part, SCALE, corner)}
     # Spaces are never drawn, so they follow the text they belong to
     used = {(glyph.source.path, glyph.source.instruction) for glyph in drawn}
     return [
@@ -257,19 +260,61 @@ def _middle(glyph: Glyph) -> Glyph:
     return replace(glyph, bbox=(x0, y0 + rest, x1, y1 - rest))
 
 
+def _down_to_baseline(glyph: Glyph) -> Glyph:
+    """A glyph with its baseline, which is far outside its box in fonts with wrong measures."""
+    x0, y0, x1, y1 = glyph.bbox
+    return replace(glyph, bbox=(x0, min(y0, glyph.origin[1]), x1, max(y1, glyph.origin[1])))
+
+
+def _order(source: Source) -> tuple[int, ...]:
+    return *source.path, source.instruction
+
+
 def covered_glyphs(glyphs: set[Glyph], shapes: list[Shape]) -> set[Glyph]:
     """Glyphs that may be hidden, because an area was filled after they had been drawn."""
-
-    def order(source: Source) -> tuple[int, ...]:
-        return *source.path, source.instruction
-
     return {
         glyph
         for shape in shapes
         if shape.filled
         for glyph in glyphs
-        if centre_in(glyph.bbox, shape.bbox) and order(glyph.source) < order(shape.source)
+        if centre_in(glyph.bbox, shape.bbox) and _order(glyph.source) < _order(shape.source)
     }
+
+
+def doubtful_glyphs(glyphs: set[Glyph], covered: set[Glyph]) -> list[set[Glyph]]:
+    """Covered glyphs and those that share their place with other text.
+
+    Only one of two texts at the same place may show up, so they are in different groups.
+    """
+    beside: dict[tuple[int, ...], set[tuple[int, ...]]] = {}
+    for one, other in overlapping([glyph for glyph in glyphs if glyph.text.strip()]):
+        first, second = _order(one.source), _order(other.source)
+        if first != second:
+            beside.setdefault(first, set()).add(second)
+            beside.setdefault(second, set()).add(first)
+    groups: list[set[tuple[int, ...]]] = []
+    for run in sorted({*beside, *(_order(glyph.source) for glyph in covered)}):
+        free = (group for group in groups if not group & beside.get(run, set()))
+        group = next(free, None)
+        if group is None:
+            groups.append(group := set())
+        group.add(run)
+    return [{glyph for glyph in glyphs if _order(glyph.source) in group} for group in groups]
+
+
+def overlapping(glyphs: list[Glyph]) -> Iterator[tuple[Glyph, Glyph]]:
+    """Pairs of glyphs that cover more than a little of each other."""
+    glyphs = sorted(glyphs, key=lambda glyph: glyph.bbox[0])
+    for number, one in enumerate(glyphs):
+        x0, y0, x1, y1 = one.bbox
+        for other in glyphs[number + 1 :]:
+            a0, b0, a1, b1 = other.bbox
+            if a0 >= x1:
+                break
+            height = min(y1, b1) - max(y0, b0)
+            if height > 0.1 * min(y1 - y0, b1 - b0):
+                if min(x1, a1) - a0 > 0.1 * min(x1 - x0, a1 - a0):
+                    yield one, other
 
 
 class _Neighbours:

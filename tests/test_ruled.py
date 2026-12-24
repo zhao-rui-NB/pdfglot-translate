@@ -109,6 +109,17 @@ def test_text_below_a_later_box_is_not_translated(blocks):
     assert [block.source for block in found if block.source] == ["How to use the pump"]
 
 
+def test_clipped_text_is_not_seen_although_other_text_stands_there(blocks):
+    clipped = "q 0 0 5 5 re W n " + show("The old title", 32, 146) + "Q "
+    found = blocks(clipped + show("How to use the pump", 30, 150))
+    assert [block.source for block in found if block.source] == ["How to use the pump"]
+
+
+def test_text_below_the_same_text_is_removed_with_it(blocks):
+    [block] = blocks(show("How to use the pump", 30, 150) * 2)
+    assert block.source == "How to use the pump"
+
+
 def test_a_large_word_in_small_letters_is_a_name(blocks):
     text = show("This register holds the state of the pump", 30, 120)
     page = "BT /F2 14 Tf 30 150 Td (pstatus) Tj ET\n" + text
