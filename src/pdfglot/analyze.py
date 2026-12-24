@@ -28,6 +28,7 @@ from .lines import (
     drawn_bullets,
     end_with_next_word,
     find_underlines,
+    fits_words,
     ink_of,
     is_new_line,
     is_symbol,
@@ -72,7 +73,9 @@ DESCRIBING = re.compile(r"(?<![A-Za-z])(?:[A-Za-z]?[a-z]{2,}|No\b)")  # not "Rd"
 CAPTION = re.compile(  # but not a sentence such as "Figure 2 shows the"
     r"(?:Fig(?:ure|\.)?|Table) ?[A-Z]?\d(?!\S* [a-z]+ (?:the|an?|how)\b|\S* (?-i:[a-z]+s) )", re.I
 )
-ENTRY = re.compile(r"[^\s:=]{1,12}(?: ?([:=])| ([–—-])) ?(?<=\s)\S")
+ENTRY = re.compile(  # as in "0: Off", "bit 3: Off" or "r = radius"
+    r"(?:[A-Za-z]{1,8} (?:[A-Z]|\[?\d[\d:.–-]*\]?)|[^\s:=]{1,12})(?: ?([:=])| ([–—-])) ?(?<=\s)\S"
+)
 SHORT = 3  # words; a heading such as "Run" cannot be translated without context
 NEAR = 3  # titles before and after a short one, which show what it is about
 LONG = 15  # letter sizes; shorter lines are labels or entries rather than running text
@@ -216,19 +219,18 @@ def _parts(line: Line) -> list[Line]:
     return [make_line(part) for part in parts]
 
 
-def _connected(cells: list[tuple[Box, list[Block]]]) -> list[list[int]]:
-    """Numbers of the cells below each other through which one sentence runs."""
-    groups: list[list[int]] = [[0]] if cells else []
-    for number, ((upper, texts), (lower, others)) in enumerate(pairwise(cells), 1):
-        last, line = texts[-1].lines[-1], others[0].lines[0]
-        near = abs(lower[1] - upper[3]) < 3 and line.baseline - last.baseline < 1.5 * line.size
-        # A name such as data_out also begins the text of a row of its own.
-        word = re.match(r"[a-z]+\b(?!_)", line.text) or SENTENCE.fullmatch(last.text.split()[-1])
-        if near and line.text[0].islower() and word and runs_on(last, line):
-            groups[-1].append(number)
-        else:
-            groups.append([number])
-    return groups
+def _continues_cell(last: Line, line: Line, most: float = 1.5) -> bool:
+    """Whether the sentence of a cell runs from one line of a table into the next one."""
+    if not 0.5 * line.size < line.baseline - last.baseline < most * line.size:
+        return False
+    left, middle = last.box[0] - line.box[0], sum(last.box[::2]) - sum(line.box[::2])
+    if min(abs(left), abs(middle) / 2) > 0.3 * line.size or abs(line.size - last.size) > 0.6:
+        return False
+    # A name such as data_out also begins the text of a row of its own.
+    end = last.text.split()[-1]
+    open_end = end.islower() and (end[-1] == "," or SENTENCE.fullmatch(end))
+    word = open_end or re.match(r"[a-z]+\b(?!_)", line.text)
+    return bool(word) and runs_on(last, line)
 
 
 def _is_bar(box: Box) -> bool:
@@ -248,7 +250,7 @@ def _is_piece(bar: Box, bars: list[Box]) -> bool:
 def _crosses(bar: Box, line: Line) -> bool:
     """Whether a bar goes through a line, or stands right above a part of it."""
     height = (line.baseline - (bar[1] + bar[3]) / 2) / line.size
-    if not 0.1 < height < 1.1 or bar[0] < line.box[0] - 1 or bar[2] > line.box[2] + 1:
+    if not 0.1 < height < 1.1 or bar[0] < content_start(line) - 1 or bar[2] > line.box[2] + 1:
         return False
     whole = bar[2] - bar[0] > 0.9 * (line.box[2] - line.box[0])
     # Higher up it can also be the border of a table above the text
@@ -256,18 +258,40 @@ def _crosses(bar: Box, line: Line) -> bool:
     return height < 0.85 or not whole and bool(word) and is_word(word, ink_of(line), several=True)
 
 
-def _divides(bar: Box, line: Line, lines: list[Line]) -> bool:
-    """Whether a bar below a part of a line has the lower half of a fraction under it."""
+def _below(bar: Box, line: Line, lines: list[Line]) -> list[Line]:
+    """The lower half of a fraction, if this is the bar below its upper half in a line."""
     depth = (bar[1] - line.baseline) / line.size
     if not 0 < depth < 0.6 or not as_wide_as(bar, line, all_of_it=True):
-        return False
-    if bar[2] - bar[0] > 4 * line.size:
-        return False  # the line below the name of a group of columns
-    return any(
-        bar[0] - 2 < x.box[0]
+        return []
+    if bar[0] < content_start(line) - 1:
+        return []
+    if bar[2] - bar[0] > 4 * line.size and "=" not in line.text:
+        return []  # the line below the name of a group of columns
+    return [
+        x
+        for x in lines
+        if bar[0] - 2 < x.box[0]
         and x.box[2] < bar[2] + 2
+        and abs(sum(x.box[::2]) - sum(bar[::2])) < 0.6 * line.size  # in the middle
         and 0.5 < (x.baseline - bar[1]) / x.size < 1.6
         and abs(x.box[0] - line.box[0]) > 0.5  # the next line of a paragraph
+    ]
+
+
+def _underlines(bar: Box, lines: list[Line]) -> bool:
+    """Whether a bar stands below words of one line, and not just as well above a name."""
+    near = [((bar[1] - x.baseline) / x.size, x) for x in lines]
+    return any(0 < d < 0.4 and fits_words(x, bar[0], bar[2], 0.3) for d, x in near) and not any(
+        -1.2 < d < -0.6 and fits_words(x, bar[0], bar[2], 0.15) for d, x in near
+    )
+
+
+def _begins_note(sign: Line, lines: list[Line]) -> bool:
+    """Whether it is the small number before the text of a footnote."""
+    return bool(re.fullmatch(r"[\[(]?\d{1,3}[\])]?|[a-z*†‡]", sign.text.strip())) and any(
+        sign.size < 0.85 * x.size
+        and 0.1 < (x.baseline - sign.baseline) / x.size < 0.8
+        and 0 < x.box[0] - sign.box[2] < 1.5 * x.size
         for x in lines
     )
 
@@ -276,7 +300,7 @@ def _stands_in(sign: Line, line: Line) -> bool:
     """Whether a sign that is a line of its own stands between the letters of another line."""
     height = (line.baseline - sign.baseline) / line.size
     highest = 0.8 if sign.size < 0.85 * line.size else 0.5
-    inside = line.box[0] - 1 < sign.box[0] and sign.box[2] < line.box[2] + 1
+    inside = content_start(line) - 1 < sign.box[0] and sign.box[2] < line.box[2] + 1
     return inside and -0.5 < height < highest
 
 
@@ -491,6 +515,7 @@ class _Page:
         if any(g.text.strip() for g in glyphs):
             table.lines += make_lines(glyphs)
 
+        taken: list[Block] = []
         for column in columns.values():
             longest = max(line.box[2] for _, lines in column for line in lines)
             found = []
@@ -512,18 +537,40 @@ class _Page:
                 max(words) >= enough or any(is_sentence(b) for b in texts)
                 for (_, texts), words in zip(found, counts, strict=True)
             ]
-            # Each line of a sentence can have a cell of its own
-            for numbers in _connected(found):
-                if not all(chosen[n] for n in numbers):
-                    chosen = [x and n not in numbers for n, x in enumerate(chosen)]
             for (cell, texts), words, yes in zip(found, counts, chosen, strict=True):
                 for block, count in zip(texts, words, strict=True):
                     block.kind, block.cell, block.centred = "cell", cell, centred
-                    if yes and count >= 2:
-                        self.blocks.append(block)
+                    last = taken[-1] if taken and taken[-1].cell == cell else None
+                    # The last word of a sentence can stand alone in the middle of the cell
+                    rest = last and count and _continues_cell(last.lines[-1], block.lines[0])
+                    if yes and (count >= 2 or rest):
+                        taken.append(block)
                         table.lines = [x for x in table.lines if x not in block.lines]
                     elif self.with_parts and block.source:
                         table.parts.append(block)
+        self._take_cells(table, taken)
+
+    def _take_cells(self, table: Block, cells: list[Block]) -> None:
+        """Translate these cells, but not a sentence of which another line stays in the table."""
+
+        def goes_on_in(last: Line, line: Line) -> bool:
+            return _continues_cell(last, line, 1.5 if self._rule_between(last, line) else 1.8)
+
+        while half := next(
+            (
+                cell
+                for cell in cells
+                for line in table.lines
+                for x in _parts(line)
+                if goes_on_in(cell.lines[-1], x) or goes_on_in(x, cell.lines[0])
+            ),
+            None,
+        ):
+            cells.remove(half)
+            table.lines += half.lines
+            if self.with_parts:
+                table.parts.append(half)
+        self.blocks += cells
 
     def find_ruled(self) -> None:
         """Tables and algorithms that have only level lines, all from one side to the other."""
@@ -586,6 +633,7 @@ class _Page:
             for part, end in zip(parts, ends, strict=True):
                 cell = (part.box[0], part.box[1], end - 0.5 * part.size, part.box[3])
                 columns.setdefault(round(part.box[0]), []).append((cell, part))
+        found: list[Block] = []
         for column in columns.values():
             words = [len(DESCRIBING.findall(part.text)) for _, part in column]
             if 3 * sum(number >= 3 for number in words) < len(words):
@@ -594,10 +642,11 @@ class _Page:
                 [block] = self.paragraphs([part], (cell[2], cell[2]))
                 if not block.keep and DESCRIBING.search(part.text):
                     block.kind, block.cell = "cell", cell
-                    self.blocks.append(block)
+                    found.append(block)
                     taken = {id(glyph) for glyph in part.glyphs}
                     rest = [[g for g in x.glyphs if id(g) not in taken] for x in table.lines]
                     table.lines = [make_line(x) for x in rest if any(g.text.strip() for g in x)]
+        self._take_cells(table, found)
 
     def _is_head(self, region: Box) -> bool:
         """Whether four or more names stand side by side, as above columns of numbers."""
@@ -641,13 +690,18 @@ class _Page:
         found: list[Line] = []
         for line in self.lines:  # from top to bottom
             if line not in taken and any(
-                0.5 * line.size < line.baseline - last.baseline < 1.7 * line.size
+                _continues_cell(last, line)
+                or 0.5 * line.size < line.baseline - last.baseline < 1.7 * line.size
                 and abs(line.box[0] - last.box[0]) < 0.3 * line.size
                 and abs(line.size - last.size) < 0.6
                 and (runs_on(last, line) or self._has_no_gap(last, line))
                 for last in (*taken, *found)
             ):
                 found.append(line)
+        for line in reversed(self.lines):  # the values can stand beside the second line
+            if line not in (*taken, *found, *self.prose):
+                if any(_continues_cell(line, x) for x in (*taken, *found)):
+                    found.append(line)
         return found
 
     def _has_no_gap(self, last: Line, line: Line) -> bool:
@@ -959,7 +1013,8 @@ class _Page:
         entries = [ENTRY.match(x.text) for x in (first, line)]
         if all(entries) and entries[0][1] == entries[1][1]:
             explained = re.search(r"^\d|[A-Za-z]{4}", first.text + " " + line.text)  # no equations
-            if explained and not SENTENCE.fullmatch(last.text.split()[-1]):
+            end = last.text.split()[-1]
+            if explained and not SENTENCE.fullmatch(end) and not end.endswith("-"):
                 return False  # codes and their meanings, as "0: Off" and "1: On"
         if not runs_on(last, line):
             if self._have_values(last, line):
@@ -1167,17 +1222,38 @@ class _Page:
             and not is_white(shape)
             and not any(is_under(shape, glyph) for line in self.texts for glyph in line.glyphs)
         ]
-        bars = [bar for bar in bars if not _is_piece(bar, bars)]
+        bars = [
+            bar for bar in bars if not _is_piece(bar, bars) and not _underlines(bar, self.texts)
+        ]
         level = [x.bbox for x in self.content.shapes if x not in taken and _is_bar(x.bbox)]
         level = [bar for bar in level if not _is_piece(bar, level)]
-        signs = [line for block in self.blocks if block.keep for line in block.lines]
+        under = [shape.bbox for shape in self.underlines]
+        signs = [
+            line
+            for block in self.blocks
+            if block.keep
+            for line in block.lines
+            if not _begins_note(line, self.texts)
+        ]
+        lower: list[Line] = []
         for block in self.blocks:
-            if not block.keep and any(
-                any(_divides(bar, line, self.texts) for bar in level)
-                or any(_crosses(bar, line) for bar in bars)
-                or any(_stands_in(x, line) for x in signs)
+            if block.keep:
+                continue
+            halves = [
+                x
+                for line in block.lines
+                # In a formula the bar below a word can be the one of a fraction
+                for bar in (level + under if "=" in line.text else level)
+                for x in _below(bar, line, self.texts)
+            ]
+            lower += halves
+            if halves or any(
+                any(_crosses(bar, line) for bar in bars) or any(_stands_in(x, line) for x in signs)
                 for line in block.lines
             ):
+                block.keep = Keep.FORMULA
+        for block in self.blocks:
+            if not block.keep and all(line in lower for line in block.lines):
                 block.keep = Keep.FORMULA
 
     def find_names(self) -> None:

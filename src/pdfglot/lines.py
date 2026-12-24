@@ -54,8 +54,8 @@ BRACKET = re.compile(r"[()\[\]{}\ue000-\uf8ff]")  # large ones may be private si
 SUBSCRIPT = 8  # such as "standby"
 SUPERSCRIPT = 6  # letters, as in (1)(2)
 NOTES = re.compile(
-    r"(?:\(\w\)){3,}|\(\w+ ?\d+\)|\d(?:,\d)+"
-)  # more of them, (Note 1), or 1, 2, 3, 4
+    r"(?:\(\w\)){3,}|\(\w+ ?\d+\)|\d{1,2}(?:[,–-]\d{1,2})*|\[?\d{1,3}(?:[,–-]\d{1,3})*[\],]"
+)  # more of them, (Note 1), a number such as 1 or 1,2,3, or a citation such as [16, 31]
 ADDRESS = re.compile(r"(?:https?://|www\.)\S+|\S+@\S+\.\w+")
 LABEL = re.compile(r"[A-Z]\w*(?: \w+){0,2}: ")  # as in "Sensor 2: 0 to 3 V"
 ASSIGNMENT = re.compile(r"\S{1,20} ?(?:←|:=)")
@@ -280,7 +280,9 @@ def add_superscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
                 start, end = group[0].bbox[0], group[-1].bbox[2]
                 # Longer ones are lines of small text next to something large
                 text = "".join(g.text for g in group)
-                gap = 0.6 if NOTES.fullmatch(text) else 0.3
+                # A number with nothing behind it can belong to the next column
+                inside = any(0 <= box[0] - end < 0.6 * size for box in level)
+                gap = 0.6 if NOTES.fullmatch(text) and (inside or not text.isdigit()) else 0.3
                 note = MARKER.fullmatch(text) and ink  # as (1) before the text of a footnote
                 if (
                     (len(group) <= SUPERSCRIPT or NOTES.fullmatch(text))
@@ -293,6 +295,7 @@ def add_superscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
                     for glyph in group:
                         row.remove(glyph)
                         line.append(replace(glyph, rise=base - glyph.origin[1]))
+                    ink += [glyph.bbox for glyph in group]  # the next one may stand behind it
 
 
 def add_subscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
@@ -669,14 +672,14 @@ def find_underlines(shapes: list[Shape], lines: list[Line]) -> list[Shape]:
         x0, x1 = bar[0].bbox[0], bar[-1].bbox[2]
         y = (bar[0].bbox[1] + bar[0].bbox[3]) / 2
         depths = [((y - line.baseline) / line.size, line) for line in lines]
-        if any(0 < d < 0.25 and _fits_words(line, x0, x1, 0.3) for d, line in depths) and not any(
-            -1.2 < d < -0.6 and _fits_words(line, x0, x1, 0.15) for d, line in depths
+        if any(0 < d < 0.25 and fits_words(line, x0, x1, 0.3) for d, line in depths) and not any(
+            -1.2 < d < -0.6 and fits_words(line, x0, x1, 0.15) for d, line in depths
         ):
             found += bar
     return found
 
 
-def _fits_words(line: Line, x0: float, x1: float, near: float) -> bool:
+def fits_words(line: Line, x0: float, x1: float, near: float) -> bool:
     """Whether words start and end at these places. ``near`` is a multiple of the size."""
     near *= line.size
     glyphs = sorted((g for g in line.glyphs if g.text.strip()), key=lambda g: g.bbox[0])
