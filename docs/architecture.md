@@ -65,7 +65,8 @@ therefore drawn in the same runs as in the original, not letter by letter.
 
 **Invisible text stays.** Text can be covered, clipped or on a hidden layer. Redrawing it
 on top would reveal it. Each page is rendered with and without its text, and letters
-that make no difference are not touched.
+that make no difference are not touched. Text that overlaps other text is also drawn
+alone, because the other text changes the picture at the same place.
 
 **Comparison.** Pages are rendered at two zoom levels. A difference counts only if it is
 visible at both, because rounding can move a letter by one pixel at a certain zoom.

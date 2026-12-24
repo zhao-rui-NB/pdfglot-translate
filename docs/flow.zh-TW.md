@@ -72,7 +72,7 @@ flowchart TD
 
 | 報告上的原因 | 怎麼認出來 | 程式 |
 | --- | --- | --- |
-| （不列出） | 被蓋住或看不見的字。重畫會讓它跑出來。拿掉以後畫面沒有改變，就是看不見。文件有預設隱藏的圖層時，圖層裡的字也不碰 | `document.py` 的 `visible_glyphs` |
+| （不列出） | 被蓋住或看不見的字。重畫會讓它跑出來。拿掉以後畫面沒有改變，就是看不見。被色塊蓋住或和別的字重疊時，單獨畫一次再判斷。文件有預設隱藏的圖層時，圖層裡的字也不碰 | `document.py` 的 `visible_glyphs` |
 | 旋轉的文字 | 例如直著放的側邊文字 | `analyze.py` 的 `analyze` |
 | 頁首或頁尾 | 在最上或最下 9%，有頁碼或前後頁重複 | `analyze.py` 的 `find_margins` |
 | 程式碼或終端輸出 | 等寬字，也就是每個字母一樣寬；或「Algorithm 1」標題下方，兩條橫線之間的演算法 | `reader.py` 的 `has_one_width`，`analyze.py` 的 `find_backgrounds`、`find_ruled`、`find_code_lines` |
