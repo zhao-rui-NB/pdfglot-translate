@@ -12,6 +12,7 @@ SOURCE = ROOT / "src" / "pdfglot"
 RULES = (
     "analyze.py",
     "answers.py",
+    "columns.py",
     "contents.py",
     "formulas.py",
     "lines.py",

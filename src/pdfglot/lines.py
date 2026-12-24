@@ -22,6 +22,7 @@ NO_MEANING = "\uf0ff"
 BULLETS = rf"\-•◦▪‣●⚫⬤○■–—∙·①-⑳❶-❿◆◇★✧{PRIVATE}"
 MARKER = re.compile(
     rf"(\(?(?:\d{{1,2}}|[a-zA-Z]|[ivx]{{1,4}})[.)]|\[(?:\d{{1,2}}|[a-zA-Z])\]|\(cid:\d+\)|[{BULLETS}])(?=\s|$)|\*{{1,3}}(?=[^\s*])"
+    r"|>(?=\s+[A-Za-z])"  # and not a value such as "> 3 V"
 )
 CHAPTER = re.compile(r"(\d+(?:\.\d+)*|[A-Z](?:\.\d+)*)\s+(?=[A-Z][A-Za-z]+)")
 HEADING_NUMBER = re.compile(r"(?:(?:\d+|[A-Z])(?:\.\d+)+\.?|\d+\.)(?=\s)")

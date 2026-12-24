@@ -17,8 +17,8 @@ from typing import Any
 import pikepdf
 from pdfminer.pdftypes import resolve1
 
-from .geometry import IDENTITY, bounds, multiply, to_display, upright_view
-from .model import Glyph, Link, Matrix, PageContent, Paint, Shape, Source, UnsupportedPage
+from .geometry import IDENTITY, bounds, multiply, overlap, to_display, upright_view
+from .model import Box, Glyph, Link, Matrix, PageContent, Paint, Shape, Source, UnsupportedPage
 from .tex import read_sign
 
 SHOW_TEXT = {"Tj", "TJ", "'", '"'}
@@ -51,6 +51,7 @@ class _State:
     stroke_space: Any = None
     line_width: float = 1
     optional: bool = False  # inside a layer that may be hidden
+    clip: Box | None = None  # nothing outside of it is shown
 
 
 # The Symbol font of Adobe has its own encoding, which pdfplumber does not know
@@ -148,8 +149,8 @@ def split_codes(font: Any, data: bytes) -> list[bytes]:
 
 
 class _Walker:
-    def __init__(self, chars: list[dict], view: Matrix, height: float, layers: bool):
-        self.height = height
+    def __init__(self, chars: list[dict], view: Matrix, size: tuple[float, float], layers: bool):
+        self.width, self.height = size
         self.shapes: list[Shape] = []
         self.looks: dict[str, tuple[bool, bool]] = {}
         self.chars = chars
@@ -165,7 +166,7 @@ class _Walker:
         stack: list[_State] = []
         tm = line = IDENTITY
         points: list[tuple[float, float]] = []
-        curved = False
+        curved = clips = False
         # For each open marked-content section, whether it starts a layer
         marked: list[bool] = []
         always_optional = state.optional
@@ -212,8 +213,18 @@ class _Walker:
                     source = Source(path, index, 0)
                     paint = state.paint if op in FILLS else self._outlined(state)
                     ends = tuple(points) if len(points) == 2 and op in STROKES else ()
-                    self.shapes.append(Shape(box, op in FILLS, curved, paint, source, ends))
-                points, curved = [], False
+                    shown = overlap(box, state.clip) if state.clip else box
+                    if shown:
+                        # What is wider than the page is a background, and keeps its size
+                        background = shown == state.clip and box[2] - box[0] > self.width
+                        box = box if background else shown
+                        self.shapes.append(Shape(box, op in FILLS, curved, paint, source, ends))
+                if points and clips:  # nothing is drawn outside of this path from now on
+                    box = bounds(points)
+                    state.clip = overlap(box, state.clip or box) or (0, 0, 0, 0)
+                points, curved, clips = [], False, False
+            elif op in ("W", "W*"):
+                clips = True
             elif op == "q":
                 stack.append(replace(state))
             elif op == "Q":
@@ -407,8 +418,8 @@ def read_page(plumber_page: Any, page: pikepdf.Page) -> PageContent:
     """Read one page. Raises UnsupportedPage if it cannot be edited safely."""
     chars = plumber_page.chars
     view = upright_view(page.mediabox, plumber_page.rotation)
-    height = float(plumber_page.height)
-    walker = _Walker(chars, view, height, hides_layers(plumber_page.pdf.doc.catalog))
+    width, height = float(plumber_page.width), float(plumber_page.height)
+    walker = _Walker(chars, view, (width, height), hides_layers(plumber_page.pdf.doc.catalog))
     try:
         walker.walk(page, page.resources, _State())
     except (KeyError, ValueError, IndexError, TypeError, pikepdf.PdfError) as error:
@@ -417,7 +428,7 @@ def read_page(plumber_page: Any, page: pikepdf.Page) -> PageContent:
         raise UnsupportedPage("the text could not be matched to the page content")
     return PageContent(
         number=plumber_page.page_number,
-        width=float(plumber_page.width),
+        width=width,
         height=height,
         glyphs=walker.glyphs,
         shapes=walker.shapes,
