@@ -93,6 +93,7 @@ class Shape:
     paint: Paint
     source: Source
     ends: tuple[tuple[float, float], ...] = ()  # of a single straight line
+    strokes: tuple[tuple[tuple[float, float], ...], ...] = ()  # of several ones, both ends of each
 
 
 @dataclass(frozen=True, eq=False, slots=True)

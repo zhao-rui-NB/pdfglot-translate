@@ -38,6 +38,13 @@ def test_codes_with_their_meanings_stay_apart(blocks, entries):
     assert translated(blocks(page)) == list(entries)
 
 
+def test_short_names_of_bits_stay_apart(blocks):
+    page = "".join(
+        show(f"bit {n}: {x}", 20, 170 - 11 * n) for n, x in enumerate(("AB1", "CD", "E"))
+    )
+    assert [len(block.lines) for block in blocks(page)] == [1, 1, 1]
+
+
 def test_a_range_of_bits_is_not_divided(blocks):
     lines = ("bit 8-15: speed of the water pump as a value of the bit 8-", "15: state of the valve")
     assert len(translated(blocks(column(lines, 20, 170)))) == 1
@@ -64,6 +71,17 @@ def test_a_text_with_a_sign_that_would_stay_is_kept(blocks):
     found = blocks(page + stroke)
     assert translated(found) == [" ".join(TEXT)]
     assert Keep.FORMULA in [block.keep for block in found]
+
+
+def test_a_text_with_signs_drawn_in_one_shape_is_kept(blocks):
+    text = "Limit of flow A   B C for all pumps"
+    a, b, c = (20 + width(text[: text.index(x)]) for x in "ABC")
+    page = show(text, 20, 100)
+    signs = f"{a} 108 m {a + 6} 108 l {a + 8} 98 m {a + 11} 107 l {c} 108 m {c + 6} 108 l S\n"
+    assert translated(blocks(page)) == [text.replace("   ", " ")]
+    assert translated(blocks(page + signs)) == []
+    frame = f"18 96 m {b + 60} 96 l {b + 60} 110 l 18 110 l h S\n"
+    assert len(translated(blocks(page + frame))) == 1
 
 
 def test_a_bar_over_a_name_moves_with_a_short_text(blocks):
@@ -96,6 +114,16 @@ def test_a_text_with_half_a_fraction_is_kept(blocks):
     page = show("Flow = 3 on a good day", 20, 100) + bar(start, start + width("3"), 97)
     assert translated(blocks(page)) == ["Flow = 3 on a good day"]
     assert translated(blocks(page + show("5", start, 88))) == []
+
+
+@pytest.mark.parametrize("above", ["speed", "3.2 flow"])
+@pytest.mark.parametrize("below", ["d", "2 d"])
+def test_the_lower_half_of_a_fraction_is_kept_with_the_text_below(blocks, above, below):
+    page = show(above, 112, 123) + bar(110, 114 + width(above), 120)
+    x = 110 + (width(above) - width(below)) / 2
+    page += show(below, x, 111) + small("2", x + width(below) + 0.3, 114.5)
+    page += show("in a tank", x, 102)
+    assert translated(blocks(page)) in ([], ["in a tank"])
 
 
 def test_a_line_under_a_title_is_no_fraction(blocks):
@@ -176,4 +204,14 @@ def test_a_sentence_with_a_cell_for_each_line_stays_whole(blocks, lines):
     page = "".join(show(line, 20, 170 - 13 * n) for n, line in enumerate(lines))
     page += "".join(bar(15, 285, y) for y in (182, 167, 154, 138))
     page += "".join(upright(x, 138, 182) for x in (15, 200, 284.5)) + show("2 s", 205, 170)
+    assert translated(blocks(page)) == []
+
+
+@pytest.mark.parametrize("room", [4, 10])
+def test_a_sentence_in_a_column_close_to_the_next_one_stays_whole(blocks, room):
+    x, page = 20 + width("P1") + room, ""
+    for n, (name, text) in enumerate((("P1", "Open the upper"), ("P2", "Close the lower"))):
+        y = 170 - 22 * n
+        page += show(name, 20, y) + show(text, x, y) + show("valve by hand", x, y - 11)
+        page += show("2 s", 150, y) + show("8 s", 220, y)
     assert translated(blocks(page)) == []
