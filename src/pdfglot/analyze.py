@@ -12,6 +12,7 @@ from collections import Counter
 from itertools import groupby, pairwise, permutations
 from typing import Any
 
+from .columns import divide, find_strips
 from .contents import LEADERS, find_entries
 from .formulas import find_formulas
 from .geometry import centre_in, clusters, touches, union
@@ -61,6 +62,7 @@ MATH_FONT = re.compile(r"math|cmmi|cmsy|cmex|symbolmt", re.I)
 WORD = re.compile(rf"[A-Za-z]{{2,}}|[{HAN}]")
 ALGORITHM = re.compile(r"Algorithm \d+")
 NUMBER = re.compile(r"[-−–+±]?\d[\d.,]*[pnuµμmkKMG%]?")
+VALUE = re.compile(r"[-−–+±<>≤≥≈~]*\s*\d.*|[A-Z][A-Z0-9_/]*")  # beside the name of a row
 # Long words with such an end are ordinary words, also in capitals
 ENGLISH = re.compile(r"[A-Z]{4,}(?:[TS]ION|MENT|[AE]N(?:T|CE)|[AI]BLE|ING|ED)S?$")
 DESCRIBING = re.compile(r"(?<![A-Za-z])(?:[A-Za-z]?[a-z]{2,}|No\b)")  # not "Rd" or "STR"
@@ -227,9 +229,15 @@ class _Page:
         self.content = content
         self.vocabulary = vocabulary
         self.size = body_size(glyphs)
-        upright = [g for g in glyphs if g.upright]
-        self.lines = make_lines(drawn_bullets(upright), borders)
+        upright = drawn_bullets([g for g in glyphs if g.upright])
+        self.lines = [
+            line
+            for part in divide(upright, find_strips(upright))
+            for line in make_lines(part, borders)
+        ]
+        self.lines.sort(key=lambda line: (line.baseline, line.box[0]))
         self.lines = join_stacks(self.lines, content.shapes)
+        self.texts = self.lines  # also those that are taken out later
         self.typed = bool(self.lines) and mono_share(self.lines) > 0.5
         in_formulas = shapes_in(self.lines)
         bars = [shape for shape in content.shapes if shape not in in_formulas]
@@ -322,6 +330,8 @@ class _Page:
 
     def find_tables(self, plumber_page: Any) -> None:
         for table in plumber_page.find_tables():
+            if table.bbox[1] < plumber_page.bbox[1] or table.bbox[3] > plumber_page.bbox[3]:
+                continue  # the bars of a chart, which end at its frame
             if self._is_chart(plumber_page, table.bbox):
                 self._take_chart(table.bbox)
                 continue
@@ -728,6 +738,11 @@ class _Page:
             return False  # it runs below the next column, so it is not a part of this one
         if all(re.match(r"\d[\dxX]* ?[:=] ", x.text) for x in (first, line)):
             return False  # the values of a bit, as "0: Off" and "1: On"
+        if not runs_on(last, line):
+            if self._have_values(last, line):
+                return False
+            if NUMBER.fullmatch(line.text.strip()) and self._beside(line, right=True):
+                return False  # the number of a row, and not the end of the sentence above
         labels = [self._label_of(x, lines) for x in (last, line)]
         if all(labels) and abs(labels[0].box[0] - labels[1].box[0]) < 0.3 * line.size:
             return False
@@ -749,6 +764,41 @@ class _Page:
                 return True  # a paragraph with a number, which has a wide space behind it
         outdent = left - line.box[0]  # positive if the first line is indented
         return -0.8 * line.size < outdent < 3 * line.size and line.box[0] < last.box[2]
+
+    def _beside(self, line: Line, right: bool) -> Line | None:
+        """The nearest text in the same row on one side of a line."""
+        sign, near, far = (1, 0, 2) if right else (-1, 2, 0)
+        found = [
+            x
+            for x in self.texts
+            if abs(x.baseline - line.baseline) < 0.3 * line.size
+            and 0 < sign * (x.box[near] - line.box[far]) < LONG * line.size
+        ]
+        return min(found, key=lambda x: sign * x.box[near], default=None)
+
+    def _have_values(self, last: Line, line: Line) -> bool:
+        """Whether two short lines are rows of their own, with a value or a code beside each."""
+        if last.box[2] - last.box[0] > LONG * last.size:
+            return False
+        for right in (True, False):
+            pair = [self._beside(x, right) for x in (last, line)]
+            if all(x and VALUE.fullmatch(x.text.strip()) for x in pair):
+                (a, _, b, _), (c, _, d, _) = pair[0].box, pair[1].box
+                aligned = min(abs(a - c), abs(b - d), abs(a + b - c - d) / 2) < 0.5 * line.size
+                if aligned and not self._is_ruled(*pair):
+                    return True
+        return False
+
+    def _is_ruled(self, upper: Line, lower: Line) -> bool:
+        """Whether a line is drawn between two rows, so that text beside both is in one cell."""
+        x = (upper.box[0] + upper.box[2]) / 2
+        return any(
+            s.bbox[0] < x < s.bbox[2]
+            and s.bbox[3] - s.bbox[1] < 2
+            and upper.baseline < s.bbox[3]
+            and s.bbox[1] < lower.baseline
+            for s in self.content.shapes
+        )
 
     @staticmethod
     def _label_of(line: Line, lines: list[Line]) -> Line | None:
