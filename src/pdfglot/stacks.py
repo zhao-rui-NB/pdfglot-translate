@@ -168,14 +168,14 @@ def _add_overline(lines: list[Line], bar: Shape, drawn: list[Shape]) -> list[Lin
     for line in lines:
         if not 0.55 < (line.baseline - y) / line.size < (2.2 if is_root else 1.25):
             continue
-        if not _is_text(line.text) and not (is_root and _in_sentence([line], lines)):
+        if not _is_text(line.text) and not _in_sentence([line], lines):
             continue
         ink = ink_of(line)
-        below = _as_wide_as(bar.bbox, line, all_of_it=is_root)
+        below = as_wide_as(bar.bbox, line, all_of_it=is_root)
         if not below:
             continue
         if not is_root and (
-            any(_stands_on(other, bar.bbox) for other in lines) or not _is_word(below, ink)
+            any(_stands_on(other, bar.bbox) for other in lines) or not is_word(below, ink)
         ):
             continue  # it may as well be the line under a word, or a border
         rest = [other for other, _ in roots[:1] if other is not line and len(ink_of(other)) == 1]
@@ -188,11 +188,11 @@ def _add_overline(lines: list[Line], bar: Shape, drawn: list[Shape]) -> list[Lin
 
 def _is_text(text: str) -> bool:
     """Whether a line is more than a name or a label. The end of a sentence may be short."""
-    several = len(re.findall(r"[A-Za-z]{2,}", text)) > 4 and re.search(r"\b[a-z]{4}", text)
+    several = len(re.findall(r"[A-Za-z]{2,}", text)) > 2 and re.search("[a-z]{3}", text)
     return bool(several) or is_prose(text)
 
 
-def _as_wide_as(bar: Box, line: Line, all_of_it: bool = False) -> list[Glyph]:
+def as_wide_as(bar: Box, line: Line, all_of_it: bool = False) -> list[Glyph]:
     """The letters of a line above or below a bar, if they are as wide as the bar.
 
     Signs around a word do not belong to it, but everything under a root does.
@@ -209,7 +209,7 @@ def _as_wide_as(bar: Box, line: Line, all_of_it: bool = False) -> list[Glyph]:
     return found if max(abs(start - x0), abs(end - x1)) <= 0.35 * line.size else []
 
 
-def _is_word(part: list[Glyph], ink: list[Glyph], several: bool = False) -> bool:
+def is_word(part: list[Glyph], ink: list[Glyph], several: bool = False) -> bool:
     """Whether the letters are one word, or several, and all of it."""
     ordered = sorted(ink, key=lambda g: g.bbox[0])
     first, last = ordered.index(part[0]), ordered.index(part[-1])
@@ -225,9 +225,9 @@ def _is_word(part: list[Glyph], ink: list[Glyph], several: bool = False) -> bool
 
 def _stands_on(line: Line, bar: Box) -> bool:
     """Whether it may be the line under a word."""
-    word = _as_wide_as(bar, line)
+    word = as_wide_as(bar, line)
     near = -0.05 < (bar[1] - line.baseline) / line.size < 0.4
-    return near and bool(word) and _is_word(word, ink_of(line), several=True)
+    return near and bool(word) and is_word(word, ink_of(line), several=True)
 
 
 def _add_limits(lines: list[Line]) -> list[Line]:

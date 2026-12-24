@@ -14,7 +14,8 @@
 ```mermaid
 flowchart TD
     read["讀進一頁<br/>每個字的位置、字型和顏色<br/>reader.py"] --> regions["依整頁的空白分出左右欄<br/>再在每一欄裡把字組成行<br/>columns.py、lines.py"]
-    regions --> safe{{"這一頁能安全修改嗎？"}}
+    regions --> prose["先認出內文：連續幾行句子<br/>表格、圖片和換行都以它為準<br/>columns.py"]
+    prose --> safe{{"這一頁能安全修改嗎？"}}
     safe -- 不能 --> page["整頁保持原樣<br/>原因列在報告"]
     safe -- 能 --> want{{"這段文字該翻譯嗎？<br/>analyze.py"}}
     want -- 不該翻 --> keep["照規則保留英文<br/>model.py 的 Keep"]
@@ -55,14 +56,16 @@ flowchart TD
     fraction -- 是 --> k6["整塊保留原樣"]
     fraction -- 否 --> columns{{"像沒有框線，<br/>或只有橫線的表格？"}}
     columns -- 是 --> k3["保留英文<br/>無法確定欄位"]
-    columns -- 否 --> join["剩下的字接成一段一段<br/>中間隔著表格線，或旁邊各有<br/>一個數值的字不接在一起<br/>句子裡的分數、根號、求和算一個字<br/>以下每一段分開判斷"]
+    columns -- 否 --> join["剩下的字接成一段一段<br/>中間隔著表格線，或旁邊各有<br/>一個數值的字不接在一起<br/>「代號：意思」一行一段<br/>上一行後面還有空位，也不接<br/>句子裡的分數、根號、求和算一個字<br/>以下每一段分開判斷"]
     join --> content{{"只有公式、代號、<br/>商標或指令的寫法？"}}
     content -- 是 --> k4["保留英文"]
     content -- 否 --> language{{"不是英文，<br/>或太多字認不出來？"}}
     language -- 是 --> k5["保留英文"]
-    language -- 否 --> yes["送去翻譯，看第 4 張圖"]
-    class seen,place,table,contents,fraction,columns,content,language ask
-    class k1,k2,k3,k4,k5,k6 keep
+    language -- 否 --> signs{{"有算式的線或小字<br/>沒辦法跟著句子搬嗎？"}}
+    signs -- 是 --> k7["整段保留英文"]
+    signs -- 否 --> yes["送去翻譯，看第 4 張圖"]
+    class seen,place,table,contents,fraction,columns,content,language,signs ask
+    class k1,k2,k3,k4,k5,k6,k7 keep
     class yes ok
     classDef ask fill:#dbeafe,stroke:#1766c2,color:#10243a
     classDef keep fill:#e5e7eb,stroke:#6b7280,color:#1e2329
@@ -77,11 +80,11 @@ flowchart TD
 | 旋轉的文字 | 例如直著放的側邊文字 | `analyze.py` 的 `analyze` |
 | 頁首或頁尾 | 在最上或最下 9%，有頁碼或前後頁重複 | `analyze.py` 的 `find_margins` |
 | 程式碼或終端輸出 | 等寬字，也就是每個字母一樣寬；或「Algorithm 1」標題下方，兩條橫線之間的演算法 | `reader.py` 的 `has_one_width`，`analyze.py` 的 `find_backgrounds`、`find_ruled`、`find_code_lines` |
-| 表格 | 框線圍出至少兩格 | `analyze.py` 的 `find_tables` |
-| 圖片或圖中文字 | 在圖片範圍內，或在 6 個以上靠近的圖形裡。圖形被裁掉的部分不算 | `analyze.py` 的 `find_figures` |
+| 表格 | 框線圍出至少兩格。上下的橫線伸得比格子遠時，左右沒有直線的欄位也算 | `analyze.py` 的 `find_tables` |
+| 圖片或圖中文字 | 在圖片範圍內，或在 6 個以上靠近的圖形裡。圖形被裁掉的部分不算，範圍裡的內文（連續幾行句子）也不算 | `analyze.py` 的 `find_figures` |
 | 目錄裡不用翻譯的部分 | 標題和頁碼中間有 5 個以上連續的點，或至少 5 行標題的右邊有對齊、由小到大的頁碼。只留點線和頁碼，標題會翻 | `contents.py` 的 `find_entries` |
 | 公式 | 分數：一條短橫線（或等號後面的一排減號）的上下各有一段置中的字，而且整塊裡有 =、×、< 等符號或下標。左右兩邊同高的部分算同一個公式。夾在句子裡的不算，那種會跟著句子搬動 | `formulas.py` 的 `find_formulas` |
-| 可能是表格，無法確定欄位 | 至少兩列，每列有三段以上分開的文字，段落旁邊的公式不算；或三條以上切齊的橫線之間都是短文字，這種會比圖片先判斷，其中的說明欄會一格一格翻譯 | `analyze.py` 的 `find_aligned_columns`、`find_ruled` |
+| 可能是表格，無法確定欄位 | 至少兩列，每列有三段以上分開的文字，內文和段落旁邊的公式不算；或三條以上切齊的橫線之間都是短文字，這種會比圖片先判斷，其中的說明欄會一格一格翻譯。一格的字換到下一行，或上一行的字接到這一行時，那一行也一起保留，不會只翻半句 | `analyze.py` 的 `find_aligned_columns`、`find_ruled` |
 | 公式 | 只有一行時：數學字型，或有 =、≤ 等符號而沒有普通單字，或有 ∑、∫ 而普通單字不到 3 個。緊貼著運算符號的名稱，以及 where、for、if、and 不算普通單字 | `markup.py` 的 `is_formula` |
 | 只有編號或符號 | 例如單獨一個「1.」或「•」 | `analyze.py` 的 `_text_block` |
 | 只有編號、代號或符號 | 例如 RW、GPIO25、PA2/TX/SCK、rxd，或單獨一個全大寫的字，例如 PULL。同一頁的標題都用大寫，或那個字有 -TION、-ABLE 這類英文字尾時不算。目錄或大標題裡小寫開頭的一個字，例如 mstatus，也是代號 | `markup.py` 的 `has_words`、`lone_names`，`analyze.py` 的 `find_names` |
@@ -89,6 +92,7 @@ flowchart TD
 | 指令的寫法 | 有待填的位置，例如 `git clone <address>`；或只有演算法的關鍵字，例如 end for | `markup.py` 的 `is_syntax` |
 | 不是英文 | 中文字的數量超過英文單字的兩倍 | `analyze.py` 的 `_text_block` |
 | 有無法辨識的字元 | 平均每 10 個詞超過 1 個 | `analyze.py` 的 `_text_block` |
+| 公式 | 段落裡有搬不走的算式符號：穿過文字的線、剛好蓋住一個字的橫線、下面有分母的橫線，或自成一行的小字。畫在同一個圖形裡的幾條線分開看。註解前面的編號、底線（下面沒有分母的）和清單符號裡的線不算 | `analyze.py` 的 `find_leftovers` |
 | 名稱或公式，模型沒有更動 | 問過模型才知道，看第 4 張圖 | `answers.py` 的 `is_unchanged` |
 
 ## 3. 表格一格一格判斷
@@ -113,6 +117,8 @@ flowchart TD
     classDef keep fill:#e5e7eb,stroke:#6b7280,color:#1e2329
     classDef ok fill:#d3f0dd,stroke:#1f8a4c,color:#0d3a20
 ```
+
+一句話從一行接到下一行，而其中一行不翻時，整句都保留英文。每一行各有一格，或表格沒有直線時也一樣。各欄靠得很近、整列看起來像一行時，先分成各欄，再看哪一欄的句子接到下一行。只有同一格的最後一個字自成一行時，會跟著一起翻。
 
 程式在 `analyze.py` 的 `open_rows`、`find_descriptions` 和 `markup.py` 的 `is_sentence`。
 
@@ -187,4 +193,4 @@ flowchart TD
 
 `tests/test_flow.py` 會發現判斷規則的程式有變動。這時請看完上面的圖和表，把過時的地方改掉，再把下面這一行換成測試顯示的新值。
 
-<!-- rules: a1a7f55d8064199f -->
+<!-- rules: 2d7e3a71d47510ee -->

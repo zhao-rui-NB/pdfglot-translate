@@ -25,7 +25,11 @@ These are real results of the local model `hy-mt3-1.8b`, not corrected by hand. 
 
 </details>
 
-> **Early version.** Always check important values against the original.
+> **Before you use it:** always check important values, tables and formulas against the original.
+> A translation can have a wrong unit or lose a "not", and complex pages can lose their layout.
+> On 74 pages from 28 PDFs that were not used directly in development, about one page in seven had
+> a serious fault, such as mixed columns or a formula covered by the translation. Three more pages
+> were not translated at all and are not counted.
 
 Python 3.11 or newer and a server with an OpenAI-compatible API are required. The default is
 [LM Studio](https://lmstudio.ai) on port 1234. It was tested with the model `hy-mt3-1.8b`.

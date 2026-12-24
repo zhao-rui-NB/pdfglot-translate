@@ -166,6 +166,7 @@ class _Walker:
         stack: list[_State] = []
         tm = line = IDENTITY
         points: list[tuple[float, float]] = []
+        strokes: list[tuple[tuple[float, float], ...]] = []
         curved = clips = False
         # For each open marked-content section, whether it starts a layer
         marked: list[bool] = []
@@ -201,6 +202,8 @@ class _Walker:
                     for i in range(0, len(values), 2)
                 ]
                 curved = curved or op in "cvy"
+                if op == "l":
+                    strokes.append(tuple(points[-2:]))
             elif op == "re":
                 x, y, w, h = (float(v) for v in args)
                 points += [
@@ -213,16 +216,19 @@ class _Walker:
                     source = Source(path, index, 0)
                     paint = state.paint if op in FILLS else self._outlined(state)
                     ends = tuple(points) if len(points) == 2 and op in STROKES else ()
+                    several = tuple(strokes) if len(strokes) > 1 and op in STROKES else ()
                     shown = overlap(box, state.clip) if state.clip else box
                     if shown:
                         # What is wider than the page is a background, and keeps its size
                         background = shown == state.clip and box[2] - box[0] > self.width
                         box = box if background else shown
-                        self.shapes.append(Shape(box, op in FILLS, curved, paint, source, ends))
+                        self.shapes.append(
+                            Shape(box, op in FILLS, curved, paint, source, ends, several)
+                        )
                 if points and clips:  # nothing is drawn outside of this path from now on
                     box = bounds(points)
                     state.clip = overlap(box, state.clip or box) or (0, 0, 0, 0)
-                points, curved, clips = [], False, False
+                points, strokes, curved, clips = [], [], False, False
             elif op in ("W", "W*"):
                 clips = True
             elif op == "q":

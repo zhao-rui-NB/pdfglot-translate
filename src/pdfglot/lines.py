@@ -20,6 +20,7 @@ from .tex import SYMBOLS as TEX_SYMBOLS
 PRIVATE = r"\uf000-\uf0ff"  # signs of fonts such as Wingdings, which have no meaning as text
 NO_MEANING = "\uf0ff"
 BULLETS = rf"\-•◦▪‣●⚫⬤○■–—∙·①-⑳❶-❿◆◇★✧{PRIVATE}"
+BULLET_SIGNS = re.compile(rf"[{BULLETS}]")
 MARKER = re.compile(
     rf"(\(?(?:\d{{1,2}}|[a-zA-Z]|[ivx]{{1,4}})[.)]|\[(?:\d{{1,2}}|[a-zA-Z])\]|\(cid:\d+\)|[{BULLETS}])(?=\s|$)|\*{{1,3}}(?=[^\s*])"
     r"|>(?=\s+[A-Za-z])"  # and not a value such as "> 3 V"
@@ -53,8 +54,8 @@ BRACKET = re.compile(r"[()\[\]{}\ue000-\uf8ff]")  # large ones may be private si
 SUBSCRIPT = 8  # such as "standby"
 SUPERSCRIPT = 6  # letters, as in (1)(2)
 NOTES = re.compile(
-    r"(?:\(\w\)){3,}|\(\w+ ?\d+\)|\d(?:,\d)+"
-)  # more of them, (Note 1), or 1, 2, 3, 4
+    r"(?:\(\w\)){3,}|\(\w+ ?\d+\)|\d{1,2}(?:[,–-]\d{1,2})*|\[?\d{1,3}(?:[,–-]\d{1,3})*[\],]"
+)  # more of them, (Note 1), a number such as 1 or 1,2,3, or a citation such as [16, 31]
 ADDRESS = re.compile(r"(?:https?://|www\.)\S+|\S+@\S+\.\w+")
 LABEL = re.compile(r"[A-Z]\w*(?: \w+){0,2}: ")  # as in "Sensor 2: 0 to 3 V"
 ASSIGNMENT = re.compile(r"\S{1,20} ?(?:←|:=)")
@@ -157,10 +158,13 @@ def make_line(glyphs: list[Glyph]) -> Line:
     )
 
 
-def make_lines(glyphs: list[Glyph], borders: Sequence[Box] = ()) -> list[Line]:
+def make_lines(
+    glyphs: list[Glyph], borders: Sequence[Box] = (), bars: Sequence[Box] = ()
+) -> list[Line]:
     """Group glyphs by baseline and split at wide gaps such as columns.
 
     ``borders`` are upright lines on the page and small drawings. No text goes on behind one.
+    ``bars`` are thin level lines, of which some belong to a fraction.
     """
     rows: list[tuple[float, float, list[Glyph]]] = []
     for glyph in sorted(glyphs, key=lambda g: (g.origin[1], g.bbox[0])):
@@ -186,7 +190,7 @@ def make_lines(glyphs: list[Glyph], borders: Sequence[Box] = ()) -> list[Line]:
         else:
             rows.append((glyph.origin[1], glyph.size, [glyph]))
     add_hanging(rows)
-    add_superscripts(rows)
+    add_superscripts(rows, bars)
     add_subscripts(rows)
 
     pieces = [part for _, _, row in rows for part in cut_at_borders(row, borders)]
@@ -260,7 +264,9 @@ def add_hanging(rows: list[tuple[float, float, list[Glyph]]]) -> None:
     rows[:] = [entry for entry in rows if entry[2]]
 
 
-def add_superscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
+def add_superscripts(
+    rows: list[tuple[float, float, list[Glyph]]], bars: Sequence[Box] = ()
+) -> None:
     """Superscripts stand higher than their line, so they were sorted into rows of their own."""
     largest = [max((g.size for g in row if g.text.strip()), default=0) for _, _, row in rows]
     for number, (y, _, row) in enumerate(rows):
@@ -279,7 +285,12 @@ def add_superscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
                 start, end = group[0].bbox[0], group[-1].bbox[2]
                 # Longer ones are lines of small text next to something large
                 text = "".join(g.text for g in group)
-                gap = 0.6 if NOTES.fullmatch(text) else 0.3
+                # A number with nothing behind it can belong to the next column
+                inside = any(0 <= box[0] - end < 0.6 * size for box in level)
+                wide = NOTES.fullmatch(text) and (inside or not text.isdigit())
+                if wide and any(_is_upper_half(group, bar, level, size) for bar in bars):
+                    wide = False
+                gap = 0.6 if wide else 0.3
                 note = MARKER.fullmatch(text) and ink  # as (1) before the text of a footnote
                 if (
                     (len(group) <= SUPERSCRIPT or NOTES.fullmatch(text))
@@ -292,6 +303,14 @@ def add_superscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
                     for glyph in group:
                         row.remove(glyph)
                         line.append(replace(glyph, rise=base - glyph.origin[1]))
+                    ink += [glyph.bbox for glyph in group]  # the next one may stand behind it
+
+
+def _is_upper_half(group: list[Glyph], bar: Box, level: list[Box], size: float) -> bool:
+    """Whether a small number stands on the bar of a fraction, beside the rest of its line."""
+    start, end = group[0].bbox[0], group[-1].bbox[2]
+    on_it = bar[0] - 1 < start and end < bar[2] + 1 and 0 < bar[1] - group[0].origin[1] < 0.6 * size
+    return on_it and not any(bar[0] < (box[0] + box[2]) / 2 < bar[2] for box in level)
 
 
 def add_subscripts(rows: list[tuple[float, float, list[Glyph]]]) -> None:
@@ -484,6 +503,27 @@ def drawn_bullets(glyphs: list[Glyph]) -> list[Glyph]:
     return result
 
 
+def cut_at_bullets(lines: list[Line]) -> list[Line]:
+    """Split a line that runs up to a list marker of the next column, below or above others."""
+    starts = Counter((ink_of(x)[0].text, round(x.box[0])) for x in lines)
+    result = []
+    for line in lines:
+        words = [n for n, g in enumerate(line.glyphs) if g.text.isalnum()]
+        cut = [
+            number
+            for number, g in enumerate(line.glyphs)
+            if BULLET_SIGNS.fullmatch(g.text)
+            and g.text not in "-–—"
+            and starts[g.text, round(g.bbox[0])] >= 3
+            and words
+            and number > words[0]
+        ]
+        parts = [line.glyphs[a:b] for a, b in pairwise([0, *cut, len(line.glyphs)])]
+        parts = [part for part in parts if any(g.text.strip() for g in part)]
+        result += [make_line(part) for part in parts] if len(parts) > 1 else [line]
+    return result
+
+
 def marker_length(text: str, bold: bool) -> int:
     if re.fullmatch(r"([-–•*]) .+ \1", text):
         return 0  # decoration on both sides of a title
@@ -647,14 +687,14 @@ def find_underlines(shapes: list[Shape], lines: list[Line]) -> list[Shape]:
         x0, x1 = bar[0].bbox[0], bar[-1].bbox[2]
         y = (bar[0].bbox[1] + bar[0].bbox[3]) / 2
         depths = [((y - line.baseline) / line.size, line) for line in lines]
-        if any(0 < d < 0.25 and _fits_words(line, x0, x1, 0.3) for d, line in depths) and not any(
-            -1.2 < d < -0.6 and _fits_words(line, x0, x1, 0.15) for d, line in depths
+        if any(0 < d < 0.25 and fits_words(line, x0, x1, 0.3) for d, line in depths) and not any(
+            -1.2 < d < -0.6 and fits_words(line, x0, x1, 0.15) for d, line in depths
         ):
             found += bar
     return found
 
 
-def _fits_words(line: Line, x0: float, x1: float, near: float) -> bool:
+def fits_words(line: Line, x0: float, x1: float, near: float) -> bool:
     """Whether words start and end at these places. ``near`` is a multiple of the size."""
     near *= line.size
     glyphs = sorted((g for g in line.glyphs if g.text.strip()), key=lambda g: g.bbox[0])
