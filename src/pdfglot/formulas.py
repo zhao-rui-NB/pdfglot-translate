@@ -13,7 +13,7 @@ from .lines import PRIVATE, SENTENCE, ink_of, is_lowered
 from .model import Box, Line, Shape
 
 # Large brackets and other signs of formulas are often not readable
-SIGN = re.compile(rf"[=<>≤≥≈≅≡∝×·∗{{}}{PRIVATE}]|\(cid:\d+\)")
+SIGN = re.compile(rf"[=<>≤≥≪≫≈≅≡∝×·∗{{}}{PRIVATE}]|\(cid:\d+\)")
 THICK = 1.6  # of a fraction bar, at most
 BESIDE = 2.5  # widest gap between two parts, as a multiple of the font size
 LONGER = 1.5  # a bar is not much longer than what stands above or below it, unlike a border
